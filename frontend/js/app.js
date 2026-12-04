@@ -5,6 +5,7 @@ import { renderHome } from './views/home.js';
 import { renderGallery } from './views/gallery.js';
 import { renderUpload } from './views/upload.js';
 import { renderSettings } from './views/settings.js';
+import { renderRestaurants } from './views/restaurants.js';
 import { showViewer, closeViewerUI } from './views/viewer.js';
 
 const view = document.getElementById('view');
@@ -19,6 +20,7 @@ const ROUTES = {
   upload: { title: '上傳收藏', render: (v, q) => renderUpload(v, q) },
   favorites: { title: '我的最愛', render: (v, q) => renderGallery(v, q, { preset: { favorite: true }, title: '我的最愛' }) },
   settings: { title: '設定', render: (v) => renderSettings(v) },
+  restaurants: { title: '美食餐廳', render: (v, q) => renderRestaurants(v, q), tab: 'gallery' },
 };
 
 function parseHash() {
@@ -51,7 +53,8 @@ async function renderBase(name, query) {
   view.replaceChildren();
   window.scrollTo(0, 0);
   titleEl.textContent = ROUTES[name].title;
-  tabbar.querySelectorAll('a').forEach(a => a.classList.toggle('active', a.dataset.tab === name));
+  const tab = ROUTES[name].tab || name;
+  tabbar.querySelectorAll('a').forEach(a => a.classList.toggle('active', a.dataset.tab === tab));
   try {
     cleanup = await ROUTES[name].render(view, query);
   } catch (e) {

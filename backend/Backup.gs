@@ -46,6 +46,7 @@ function backupRestore_(p) {
         d.getRange(1, 1, values.length, values[0].length).setNumberFormat('@').setValues(values);
       }
     });
+    Object.keys(SHEETS).forEach(invalidateTable_);
     // 檔案位置與資料列狀態一致化
     reconcileFiles_();
     return { ok: true, safetyBackup: safety };

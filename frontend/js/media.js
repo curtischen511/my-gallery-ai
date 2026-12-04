@@ -146,8 +146,15 @@ async function flushThumbs() {
     if (cached) settle(id, URL.createObjectURL(cached));
     else need.push(id);
   }
-  for (let i = 0; i < need.length; i += 20) {
-    const part = need.slice(i, i + 20);
+  const parts = [];
+  for (let i = 0; i < need.length; i += 4) parts.push(need.slice(i, i + 4));
+  await Promise.all(Array.from({ length: Math.min(4, parts.length) }, async () => {
+    for (let part; (part = parts.shift());) await fetchThumbs(part);
+  }));
+}
+
+async function fetchThumbs(part) {
+  {
     try {
       const { thumbs } = await api('thumbs', { ids: part });
       for (const id of part) {

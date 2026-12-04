@@ -1,11 +1,11 @@
 // Service Worker：App Shell 快取（網路優先，離線時使用快取）。
 // API 與 Google 登入不經快取；縮圖由 IndexedDB 負責。
-const VERSION = 'mg-v1.1.0';
+const VERSION = 'mg-v1.2.0';
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/api.js', 'js/auth.js', 'js/config.js', 'js/idb.js', 'js/media.js', 'js/store.js',
   'js/ui.js', 'js/uploader.js',
-  'js/views/home.js', 'js/views/gallery.js', 'js/views/viewer.js', 'js/views/upload.js', 'js/views/settings.js', 'js/views/ai.js',
+  'js/views/home.js', 'js/views/gallery.js', 'js/views/viewer.js', 'js/views/upload.js', 'js/views/settings.js', 'js/views/ai.js', 'js/views/restaurants.js',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
 ];
 

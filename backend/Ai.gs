@@ -128,11 +128,10 @@ function aiAnalyze_(p) {
 
   withLock_(() => {
     const cur = findRow_('Gallery', 'ID', r.ID);
-    updateRow_('Gallery', cur._row, {
-      AI_Analysis: suggestion, AI_Status: 'done',
-      Status: cur.Status === 'active' && p.markReview ? 'pending_review' : cur.Status,
-      Updated_At: now_(), Version: cur.Version + 1,
-    });
+    const patch = { AI_Analysis: suggestion, AI_Status: 'done', Updated_At: now_(), Version: cur.Version + 1 };
+    if (p.autoApply) Object.assign(patch, autoApplyPatch_(cur, suggestion));
+    else if (cur.Status === 'active' && p.markReview) patch.Status = 'pending_review';
+    updateRow_('Gallery', cur._row, patch);
   });
   return { suggestion, item: clean_(findRow_('Gallery', 'ID', r.ID)) };
 }
@@ -256,4 +255,41 @@ function aiDiagnose_() {
       return { model: m, code: res.getResponseCode(), ms: Date.now() - t0, msg: String(msg).slice(0, 200) };
     }),
   };
+}
+
+
+/**
+ * 自動套用：只填入「目前空白」的欄位，不覆蓋使用者已填的內容。
+ * AI 不確定的欄位標記 unconfirmed，收藏狀態設為 pending_review（顯示「待確認」）。
+ */
+function autoApplyPatch_(cur, sg) {
+  const patch = {};
+  const fs = Object.assign({}, cur.Field_Status || {});
+  const unc = sg.unconfirmed || [];
+  const empty = v => v === '' || v === null || v === undefined || (Array.isArray(v) && !v.length);
+  const looksAuto = /^(img|dsc|pxl|photo|image|screenshot|螢幕擷取畫面)[-_ ]?\d*/i.test(cur.Title || '') ||
+    cur.Title === String(cur.Original_File_Name || '').replace(/\.[^.]+$/, '');
+  if (sg.title && (empty(cur.Title) || looksAuto)) { patch.Title = String(sg.title).slice(0, 200); if (unc.indexOf('title') >= 0) fs.Title = 'unconfirmed'; }
+  if (sg.description && empty(cur.Description)) patch.Description = sg.description;
+  const map = { country: 'Country', city: 'City', location: 'Location', event_date: 'Event_Date' };
+  Object.keys(map).forEach(k => {
+    if (sg[k] && empty(cur[map[k]])) {
+      patch[map[k]] = k === 'event_date' ? normDate_(sg[k]) : sg[k];
+      if (unc.indexOf(k) >= 0) fs[map[k]] = 'unconfirmed';
+    }
+  });
+  if (sg.tags && sg.tags.length) {
+    patch.Tags = normTags_(String(cur.Tags || '').split(',').concat(sg.tags));
+  }
+  const extra = Object.assign({}, cur.Extra || {});
+  Object.keys(sg.extra || {}).forEach(k => {
+    if (empty(extra[k])) {
+      extra[k] = sg.extra[k];
+      if (unc.indexOf('extra.' + k) >= 0) fs['Extra.' + k] = 'unconfirmed';
+    }
+  });
+  patch.Extra = extra;
+  patch.Field_Status = fs;
+  if (Object.keys(fs).some(k => fs[k] === 'unconfirmed')) patch.Status = 'pending_review';
+  return patch;
 }

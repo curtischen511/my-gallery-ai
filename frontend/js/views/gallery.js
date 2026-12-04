@@ -1,5 +1,5 @@
 import { h, svg, ICONS, itemCard, listRow, Masonry, sheet, toast, CAT_EMOJI } from '../ui.js';
-import { api } from '../api.js';
+import { api, cached } from '../api.js';
 import { CONFIG } from '../config.js';
 import { store, ensureCategories, catName } from '../store.js';
 import { openViewer } from './viewer.js';
@@ -40,6 +40,7 @@ export async function renderGallery(view, query, { preset = {}, title } = {}) {
     Object.entries(SORTS).map(([k, v]) => h('option', { value: k, selected: f.sort === k }, v)));
   const modeSeg = h('div.seg', { role: 'group', 'aria-label': '顯示模式' });
   const filterBtn = h('button.chip', { on: { click: openFilters } }, svg(ICONS.filter), '篩選');
+  const foodLink = h('a.chip.on', { href: '#/restaurants' }, '🍽️ 餐廳小卡');
   const activeChips = h('div.chips', { style: { marginTop: '8px' } });
   const results = h('div');
   const more = h('div.load-more');
@@ -49,7 +50,7 @@ export async function renderGallery(view, query, { preset = {}, title } = {}) {
       svg(ICONS.search), search),
     h('div', { style: { marginTop: '12px' } }, catChips),
     activeChips,
-    h('div.toolbar', countEl, filterBtn, sortSel, modeSeg),
+    h('div.toolbar', countEl, foodLink, filterBtn, sortSel, modeSeg),
     results, more);
 
   function renderCatChips() {
@@ -105,7 +106,21 @@ export async function renderGallery(view, query, { preset = {}, title } = {}) {
     loading = true;
     more.replaceChildren(h('span.spinner'));
     try {
-      const r = await api('list', { ...f, offset, limit: CONFIG.PAGE_SIZE });
+      const payload = { ...f, offset, limit: CONFIG.PAGE_SIZE };
+      let r;
+      if (offset === 0) {
+        const c = cached('list', payload);
+        if (c.old && !items.length) {
+          // 先顯示上次結果，再以最新資料取代
+          c.old.items.forEach(it => { items.push(it); addItem(it); });
+          countEl.textContent = '共 ' + c.old.total + ' 筆';
+          more.replaceChildren();
+        }
+        r = await c.fresh;
+        items = []; layout();
+      } else {
+        r = await api('list', payload);
+      }
       total = r.total;
       r.items.forEach(it => { items.push(it); addItem(it); });
       offset += r.items.length;
@@ -126,6 +141,7 @@ export async function renderGallery(view, query, { preset = {}, title } = {}) {
     offset = 0; total = 0; done = false; items = [];
     search.value = f.q || '';
     renderCatChips(); renderActive();
+    foodLink.hidden = f.category !== 'food';
     if (title) document.getElementById('pageTitle').textContent = title;
     else document.getElementById('pageTitle').textContent = f.category ? catName(f.category) : '圖庫';
     layout();

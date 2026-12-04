@@ -52,3 +52,19 @@ export async function api(action, payload = {}, { retries = 2, extraBody = {} } 
 }
 
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+/** 先回傳上次的結果（立即顯示），同時向後端更新；更新完成後呼叫 onFresh */
+export function cached(action, payload, onFresh) {
+  const key = 'mg_c_' + action + ':' + JSON.stringify(payload || {});
+  let old = null;
+  try { old = JSON.parse(localStorage.getItem(key) || 'null'); } catch { /* ignore */ }
+  const p = api(action, payload).then(d => {
+    try { localStorage.setItem(key, JSON.stringify(d)); } catch { /* 空間不足時略過 */ }
+    onFresh?.(d);
+    return d;
+  });
+  return { old, fresh: p };
+}
+export function clearCached() {
+  Object.keys(localStorage).filter(k => k.startsWith('mg_c_')).forEach(k => localStorage.removeItem(k));
+}

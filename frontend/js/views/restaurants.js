@@ -1,0 +1,143 @@
+// 美食 → 餐廳小卡：同一間店的照片整合成一張卡，可依縣市、餐點類型篩選
+import { h, svg, ICONS, sheet, toast, confirmDialog, itemCard } from '../ui.js';
+import { api, cached } from '../api.js';
+import { store } from '../store.js';
+import { thumbUrl } from '../media.js';
+import { openViewer } from './viewer.js';
+
+export async function renderRestaurants(view, query) {
+  const f = { city: query.get('city') || '', type: query.get('type') || '', q: '', sort: 'recent' };
+  const search = h('input', { type: 'search', placeholder: '搜尋店名、餐點、地址', enterKeyHint: 'search' });
+  search.addEventListener('keydown', e => { if (e.key === 'Enter') { f.q = search.value.trim(); load(); } });
+  search.addEventListener('search', () => { if (!search.value) { f.q = ''; load(); } });
+  const cityChips = h('div.chips');
+  const typeChips = h('div.chips', { style: { marginTop: '8px' } });
+  const countEl = h('span.count');
+  const sortSel = h('select.sel', { 'aria-label': '排序', on: { change: () => { f.sort = sortSel.value; load(); } } },
+    h('option', { value: 'recent' }, '最近去過'), h('option', { value: 'rating' }, '評分最高'), h('option', { value: 'count' }, '照片最多'));
+  const aiBox = h('div');
+  const grid = h('div.rest-grid');
+
+  view.append(
+    h('form.searchbar', { on: { submit: e => { e.preventDefault(); f.q = search.value.trim(); load(); } } }, svg(ICONS.search), search),
+    aiBox,
+    h('div', { style: { marginTop: '12px' } }, cityChips), typeChips,
+    h('div.toolbar', countEl, h('a.chip', { href: '#/gallery?cat=food' }, svg(ICONS.image), '全部美食照片'), sortSel),
+    grid);
+
+  const chipRow = (el, label, facet, key) => {
+    const keys = Object.keys(facet || {}).sort((a, b) => facet[b] - facet[a]);
+    el.replaceChildren(
+      h('button.chip', { className: 'chip' + (!f[key] ? ' on' : ''), on: { click: () => { f[key] = ''; load(); } } }, label),
+      ...keys.map(k => h('button.chip', { className: 'chip' + (f[key] === k ? ' on' : ''),
+        on: { click: () => { f[key] = f[key] === k ? '' : k; load(); } } }, `${k} ${facet[k]}`)));
+    el.hidden = !keys.length;
+  };
+
+  function render(d) {
+    chipRow(cityChips, '全部縣市', d.facets.cities, 'city');
+    chipRow(typeChips, '全部類型', d.facets.types, 'type');
+    const known = d.restaurants.filter(r => !r.unknown).length;
+    countEl.textContent = `${known} 間餐廳 · ${d.totalFood} 張美食照片`;
+    grid.replaceChildren(...(d.restaurants.length ? d.restaurants.map(restCard)
+      : [h('div.empty', svg(ICONS.image), h('div', '還沒有美食收藏。上傳美食照片後，AI 會自動整理成餐廳小卡。'))]));
+    renderAiBox(d);
+  }
+
+  async function renderAiBox(d) {
+    // 尚未被 AI 整理的美食照片：提供一鍵整理
+    aiBox.replaceChildren();
+    const unknown = d.restaurants.find(r => r.unknown);
+    if (!unknown) return;
+    aiBox.append(h('div.notice',
+      h('div', h('b', `有 ${unknown.count} 張美食照片還沒辨識出店家`),
+        h('div.muted', { style: { fontSize: '13px' } }, '讓 AI 辨識店名、縣市、餐點類型並自動整理成小卡（照片會傳給 Google Gemini）')),
+      h('button.btn.primary.sm', { on: { click: () => batchAi(unknown.itemIds) } }, '✨ AI 整理')));
+  }
+
+  async function batchAi(ids) {
+    const ok = await confirmDialog('用 AI 整理美食照片？',
+      `共 ${ids.length} 張，每張約 10～30 秒。整理時可以離開這頁，但請不要關閉 App。只會填入空白欄位，不確定的會標示「待確認」。`, { okText: '開始整理' });
+    if (!ok) return;
+    let done = 0, fail = 0;
+    const bar = h('i', { style: { width: '0%' } });
+    const label = h('div', `整理中 0 / ${ids.length}`);
+    aiBox.replaceChildren(h('div.notice', h('div', { style: { flex: 1 } }, label, h('div.progress', bar))));
+    for (const id of ids) {
+      try { await api('ai.analyze', { id, autoApply: true }, { retries: 0 }); done++; }
+      catch (e) {
+        fail++;
+        if (e.code === 'AI_RATE_LIMIT' || e.code === 'AI_NOT_CONFIGURED') { toast(e.message, 'err'); break; }
+      }
+      label.textContent = `整理中 ${done + fail} / ${ids.length}${fail ? `（失敗 ${fail}）` : ''}`;
+      bar.style.width = ((done + fail) / ids.length * 100) + '%';
+    }
+    toast(`AI 整理完成：成功 ${done} 張${fail ? `，失敗 ${fail} 張` : ''}`);
+    store.home = null;
+    load();
+  }
+
+  function load() {
+    const c = cached('restaurants', { city: f.city, type: f.type, q: f.q, sort: f.sort }, d => { if (view.isConnected) render(d); });
+    if (c.old) render(c.old);
+    else grid.replaceChildren(h('div.load-more', h('span.spinner')));
+    c.fresh.catch(e => toast(e.message, 'err'));
+  }
+
+  load();
+}
+
+function restCard(r) {
+  const img = h('img', { alt: '' });
+  const thumb = h('div.rest-cover', h('div.cat-ph', '🍽️'));
+  if (r.coverItemId) thumbUrl(r.coverItemId).then(u => { if (u) { img.src = u; thumb.replaceChildren(img); } });
+  return h('div.rest-card', { role: 'button', tabIndex: 0, on: { click: () => openRestaurant(r), keydown: e => { if (e.key === 'Enter') openRestaurant(r); } } },
+    thumb,
+    h('div.rest-body',
+      h('div.rest-name', r.name, r.unconfirmed ? h('span.badge.warn', '待確認') : null),
+      h('div.rest-sub', [r.city, r.types.slice(0, 3).join('・')].filter(Boolean).join(' · ') || '—'),
+      h('div.rest-meta',
+        r.avgRating ? h('span.rest-star', '★ ' + r.avgRating) : h('span.muted', '未評分'),
+        h('span.muted', `${r.count} 張`),
+        r.favorite ? h('span', { style: { color: 'var(--danger)' } }, '♥') : null)));
+}
+
+async function openRestaurant(r) {
+  const photos = h('div.rest-photos', h('span.spinner'));
+  const mapQ = encodeURIComponent([r.name, r.city, r.address].filter(Boolean).join(' '));
+  const info = h('dl.kv',
+    r.city ? [h('dt', '縣市'), h('dd', [r.country, r.city].filter(Boolean).join(' '))] : null,
+    r.types.length ? [h('dt', '餐點類型'), h('dd', r.types.join('、'))] : null,
+    r.dishes.length ? [h('dt', '吃過'), h('dd', r.dishes.join('、'))] : null,
+    r.address ? [h('dt', '地址'), h('dd', r.address)] : null,
+    r.avgRating ? [h('dt', '平均評分'), h('dd', '★ ' + r.avgRating)] : null,
+    [h('dt', '最近'), h('dd', r.lastDate || '—')]);
+  const actions = h('div.viewer-actions',
+    !r.unknown ? h('a.btn.sm', { href: r.mapUrl || `https://www.google.com/maps/search/?api=1&query=${mapQ}`, target: '_blank', rel: 'noopener' }, '📍 地圖') : null,
+    h('button.btn.sm', { on: { click: () => rename(r, s) } }, svg(ICONS.edit), r.unknown ? '設定店名' : '修改店名／縣市'));
+  const s = sheet(r.name, h('div', r.unconfirmed ? h('p.badge.warn', { style: { display: 'block', padding: '6px 10px' } }, 'AI 辨識的店名或縣市尚未確認，可按「修改店名」確認') : null,
+    info, actions, h('h4', { style: { margin: '14px 0 8px' } }, `照片（${r.count}）`), photos),
+    [h('button.btn', { on: { click: () => s.close() } }, '關閉')]);
+  try {
+    const { items } = await api('restaurant.items', { itemIds: r.itemIds });
+    photos.replaceChildren(...items.map(it => itemCard(it, { square: true, onClick: item => { s.close(); store.lastList = items; openViewer(item.ID); } })));
+  } catch (e) { photos.replaceChildren(h('div.empty', e.message)); }
+}
+
+function rename(r, parent) {
+  const name = h('input', { type: 'text', value: r.unknown ? '' : r.name, placeholder: '店名' });
+  const city = h('input', { type: 'text', value: r.city, placeholder: '例：新竹市' });
+  const btn = h('button.btn.primary', '儲存');
+  const s = sheet(r.unknown ? '設定店名' : '修改店名／縣市', h('div.form',
+    h('p.muted', { style: { margin: 0, fontSize: '13px' } }, `會套用到這張卡片的 ${r.count} 張照片。輸入已存在的店名可合併成同一張卡。`),
+    h('div.field', h('label', '店名'), name), h('div.field', h('label', '縣市'), city)),
+  [h('button.btn', { on: { click: () => s.close() } }, '取消'), btn]);
+  btn.onclick = async () => {
+    btn.disabled = true;
+    try {
+      await api('restaurant.rename', { itemIds: r.itemIds, name: name.value, city: city.value });
+      s.close(); parent.close(); toast('已更新');
+      location.reload();
+    } catch (e) { toast(e.message, 'err'); btn.disabled = false; }
+  };
+}

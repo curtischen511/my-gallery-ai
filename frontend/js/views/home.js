@@ -1,5 +1,5 @@
 import { h, svg, ICONS, CAT_EMOJI, itemCard, toast } from '../ui.js';
-import { store, refreshHome } from '../store.js';
+import { store, homeCached } from '../store.js';
 import { thumbUrl } from '../media.js';
 import { openViewer } from './viewer.js';
 
@@ -17,16 +17,15 @@ export async function renderHome(view) {
       h('a.btn', { href: '#/upload' }, svg(ICONS.image), '選擇圖片')),
     body);
 
-  let data = store.home;
+  const c = homeCached(d => { if (view.isConnected) body.replaceChildren(content(d)); });
+  const first = store.home || c.old;
+  if (first) body.replaceChildren(content(first));
   try {
-    if (!data) data = await refreshHome();
-    else refreshHome().then(d => { if (view.isConnected) { body.replaceChildren(content(d)); } }).catch(() => {});
+    await c.fresh;
   } catch (e) {
-    body.replaceChildren(h('div.empty', '無法載入：' + e.message));
+    if (!first) body.replaceChildren(h('div.empty', '無法載入：' + e.message));
     toast(e.message, 'err');
-    return;
   }
-  body.replaceChildren(content(data));
 }
 
 function content(d) {
@@ -49,9 +48,9 @@ function content(d) {
 
 function catCard(c) {
   const img = h('img', { alt: '', draggable: false });
-  const card = h('a.cat-card', { href: '#/gallery?cat=' + c.id, 'aria-label': `${c.name}，${c.count} 筆` },
+  const card = h('a.cat-card', { href: c.id === 'food' ? '#/restaurants' : '#/gallery?cat=' + c.id, 'aria-label': `${c.name}，${c.count} 筆` },
     h('div.cat-ph', CAT_EMOJI[c.id] || '📁'),
-    h('div.cat-info', h('b', c.name), h('span', `${c.count} 筆收藏`)));
+    h('div.cat-info', h('b', c.name), h('span', c.id === 'food' ? `${c.count} 張 · 餐廳小卡` : `${c.count} 筆收藏`)));
   if (c.coverItemId) {
     thumbUrl(c.coverItemId).then(url => {
       if (!url) return;

@@ -38,7 +38,8 @@ export async function renderUpload(view, query) {
   const cityIn = h('input', { type: 'text', placeholder: '例：新竹市' });
   const tagsIn = h('input', { type: 'text', placeholder: '以逗號分隔' });
   const favIn = h('input', { type: 'checkbox', on: { change: () => { meta.favorite = favIn.checked; } } });
-  const aiIn = h('input', { type: 'checkbox', checked: localStorage.getItem('mg_auto_ai') === '1',
+  const aiPref = localStorage.getItem('mg_auto_ai');
+  const aiIn = h('input', { type: 'checkbox', checked: aiPref === '1' || (aiPref === null && category === 'food'),
     on: { change: () => localStorage.setItem('mg_auto_ai', aiIn.checked ? '1' : '0') } });
 
   const drop = h('div.dropzone',
@@ -98,7 +99,7 @@ function qItem(it) {
   const cls = it.state === 'error' || it.state === 'duplicate' ? 'err' : it.state === 'done' ? 'ok' : '';
   let status = it.state === 'uploading' ? `上傳中 ${pct}%` : (it.error || STATE_TEXT[it.state]);
   if (it.state === 'done' && it.aiState === 'running') status = '上傳成功，AI 分析中…';
-  if (it.state === 'done' && it.aiState === 'done') status = '上傳成功，AI 建議待確認（點「查看／編輯」）';
+  if (it.state === 'done' && it.aiState === 'done') status = '上傳成功，AI 已自動整理' + (it.item && it.item.Status === 'pending_review' ? '（部分欄位待確認）' : '');
   if (it.state === 'done' && it.aiState === 'failed') status = '上傳成功（AI 分析失敗：' + (it.aiError || '') + '）';
   const actions = [];
   if (it.state === 'error' || it.state === 'waiting') {

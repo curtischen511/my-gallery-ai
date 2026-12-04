@@ -83,8 +83,58 @@ function encodeCell_(col, v) {
   return String(v);
 }
 
-/** 讀取整張表。回傳 { headers, rows: [{...obj, _row}] } */
+/* ---------- 快取：避免每次請求都開啟試算表（開啟一次要數秒） ---------- */
+const CACHE_TTL = 21600; // 6 小時；寫入時主動失效
+const __mem = {};
+
+function cacheGetBig_(key) {
+  const c = CacheService.getScriptCache();
+  const meta = c.get(key + ':n');
+  if (!meta) return null;
+  const n = Number(meta);
+  const keys = Array.from({ length: n }, (_, i) => key + ':' + i);
+  const parts = c.getAll(keys);
+  let s = '';
+  for (const k of keys) { if (parts[k] == null) return null; s += parts[k]; }
+  try { return JSON.parse(s); } catch (e) { return null; }
+}
+
+function cachePutBig_(key, obj) {
+  const s = JSON.stringify(obj);
+  const size = 90000;
+  const n = Math.ceil(s.length / size) || 1;
+  if (n > 80) return; // 太大就不快取
+  const map = {};
+  for (let i = 0; i < n; i++) map[key + ':' + i] = s.slice(i * size, (i + 1) * size);
+  map[key + ':n'] = String(n);
+  try { CacheService.getScriptCache().putAll(map, CACHE_TTL); } catch (e) { /* 快取失敗不影響功能 */ }
+}
+
+function tableVer_(name) { return CacheService.getScriptCache().get('tblv_' + name) || '0'; }
+
+function invalidateTable_(name) {
+  delete __mem[name];
+  try {
+    const c = CacheService.getScriptCache();
+    c.put('tblv_' + name, String(Date.now()) + Math.random(), CACHE_TTL);
+    c.remove('tbl_' + name + ':n');
+  } catch (e) { /* ignore */ }
+}
+
+/** 讀取整張表（優先使用快取）。回傳 { headers, rows: [{...obj, _row}] } */
 function readTable_(name) {
+  if (__mem[name]) return JSON.parse(JSON.stringify(__mem[name]));
+  const ver = tableVer_(name);
+  const cached = cacheGetBig_('tbl_' + name);
+  if (cached && cached.ver === ver) { __mem[name] = cached; return JSON.parse(JSON.stringify(cached)); }
+  const t = readTableRaw_(name);
+  const data = { headers: t.headers, rows: t.rows, ver };
+  __mem[name] = data;
+  if (tableVer_(name) === ver) cachePutBig_('tbl_' + name, data);
+  return JSON.parse(JSON.stringify(data));
+}
+
+function readTableRaw_(name) {
   const sh = sheet_(name);
   const values = sh.getDataRange().getValues();
   const headers = values[0].map(String);
@@ -111,6 +161,7 @@ function insertRow_(name, obj) {
   // 不用 appendRow：它會自動把 "2026-03-15" 轉成日期。先設純文字格式再寫入。
   const r = sh.getLastRow() + 1;
   sh.getRange(r, 1, 1, headers.length).setNumberFormat('@').setValues([row]);
+  invalidateTable_(name);
   return obj;
 }
 
@@ -122,6 +173,7 @@ function updateRow_(name, rowNum, obj) {
   const cur = range.getValues()[0];
   const next = headers.map((h, j) => (h in obj ? encodeCell_(h, obj[h]) : encodeCell_(h, decodeCell_(h, cur[j]))));
   range.setNumberFormat('@').setValues([next]);
+  invalidateTable_(name);
 }
 
 /** 移除內部欄位後回傳給前端 */

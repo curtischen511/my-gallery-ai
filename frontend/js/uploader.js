@@ -150,7 +150,7 @@ async function uploadOne(it) {
     if (it.ai && fin.item) {
       it.aiState = 'running'; await save(it);
       try {
-        const r = await api('ai.analyze', { id: fin.item.ID, markReview: true }, { retries: 0 });
+        const r = await api('ai.analyze', { id: fin.item.ID, autoApply: true }, { retries: 0 });
         it.item = r.item; it.aiState = 'done';
       } catch (e) { it.aiState = 'failed'; it.aiError = e.message; }
     }

@@ -46,7 +46,7 @@ function ensureSetup_(force) {
     const ss = db_();
     ss.setSpreadsheetTimeZone(APP.TZ);
 
-    Object.keys(SHEETS).forEach(name => ensureSheet_(ss, name, SHEETS[name]));
+    Object.keys(SHEETS).forEach(name => { ensureSheet_(ss, name, SHEETS[name]); invalidateTable_(name); });
     const def = ss.getSheetByName('Sheet1') || ss.getSheetByName('工作表1');
     if (def && ss.getSheets().length > 1 && def.getLastRow() === 0) ss.deleteSheet(def);
 
