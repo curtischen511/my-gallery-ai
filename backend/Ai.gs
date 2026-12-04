@@ -51,6 +51,7 @@ function pickModel_(key) {
   // 版本號最大者優先；同版本偏好不帶日期後綴的穩定名稱
   const ver = n => { const m = /gemini-(\d+(?:\.\d+)?)/.exec(n); return m ? Number(m[1]) : 0; };
   models.sort((a, b) => (ver(b) - ver(a)) || (a.length - b.length));
+  props_().setProperty('AI_MODELS', JSON.stringify(models.slice(0, 5)));
   return models[0];
 }
 
@@ -74,16 +75,34 @@ function aiAnalyze_(p) {
     ] }],
     generationConfig: { temperature: 0.2, responseMimeType: 'application/json' },
   };
-  const res = UrlFetchApp.fetch(GEMINI_BASE + '/models/' + model + ':generateContent', {
-    method: 'post', contentType: 'application/json', payload: JSON.stringify(body),
-    headers: { 'x-goog-api-key': key }, muteHttpExceptions: true,
-  });
-  const code = res.getResponseCode();
+  if (!props_().getProperty('AI_MODELS')) { try { pickModel_(key); } catch (e) { /* ignore */ } }
+  let list = [];
+  try { list = JSON.parse(props_().getProperty('AI_MODELS') || '[]'); } catch (e) { /* ignore */ }
+  const candidates = [model].concat(list.filter(m => m !== model)).slice(0, 3);
+  let res, code, usedModel = model;
+  outer:
+  for (const m of candidates) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      res = UrlFetchApp.fetch(GEMINI_BASE + '/models/' + m + ':generateContent', {
+        method: 'post', contentType: 'application/json', payload: JSON.stringify(body),
+        headers: { 'x-goog-api-key': key }, muteHttpExceptions: true,
+      });
+      code = res.getResponseCode();
+      usedModel = m;
+      if (code === 200) break outer;
+      if (code === 503 || code === 500) { Utilities.sleep(2500 * (attempt + 1)); continue; }
+      if (code === 429 || code === 404) break; // 換下一個模型（額度依模型分開計算）
+      break outer;
+    }
+  }
+  if ((code === 503 || code === 500) && /overload|unavailable|high demand/i.test(res.getContentText())) throw apiError_('AI_BUSY', 'Google AI 目前忙碌中，請過 1～2 分鐘再試');
   if (code === 429) throw apiError_('AI_RATE_LIMIT', 'AI 免費額度暫時用完，請稍後再試（約 1 分鐘或明天重置）');
   if (code === 404) { props_().deleteProperty('AI_MODEL'); throw apiError_('AI_ERROR', 'AI 模型已更新，請再試一次'); }
   if (code !== 200) {
     markAi_(r, 'failed');
-    throw apiError_('AI_ERROR', 'AI 分析失敗（' + code + '），仍可手動編輯');
+    let detail = '';
+    try { detail = (JSON.parse(res.getContentText()).error || {}).message || ''; } catch (e) { detail = res.getContentText().slice(0, 200); }
+    throw apiError_('AI_ERROR', 'AI 分析失敗（' + code + ' ' + usedModel + '）：' + String(detail).slice(0, 300));
   }
   const out = JSON.parse(res.getContentText());
   const text = (((out.candidates || [])[0] || {}).content || {}).parts;
@@ -95,7 +114,7 @@ function aiAnalyze_(p) {
     throw apiError_('AI_ERROR', 'AI 回應格式錯誤，請再試一次');
   }
   const suggestion = normalizeSuggestion_(result, category);
-  suggestion._model = model;
+  suggestion._model = usedModel;
   suggestion._at = now_();
 
   withLock_(() => {
@@ -206,4 +225,26 @@ function str_(v) {
   if (v === null || v === undefined) return null;
   const s = String(v).trim();
   return s && s.toLowerCase() !== 'null' && s !== '未知' ? s.slice(0, 500) : null;
+}
+
+/** 診斷：對候選模型送極短文字請求，回報各模型狀態（不送圖片） */
+function aiDiagnose_() {
+  const key = aiKey_();
+  if (!key) throw apiError_('AI_NOT_CONFIGURED', 'AI 尚未設定');
+  try { pickModel_(key); } catch (e) { return { listError: e.message }; }
+  const models = JSON.parse(props_().getProperty('AI_MODELS') || '[]');
+  return {
+    current: props_().getProperty('AI_MODEL'),
+    results: models.map(m => {
+      const t0 = Date.now();
+      const res = UrlFetchApp.fetch(GEMINI_BASE + '/models/' + m + ':generateContent', {
+        method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+        headers: { 'x-goog-api-key': key },
+        payload: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: '只回答 OK' }] }] }),
+      });
+      let msg = '';
+      try { msg = (JSON.parse(res.getContentText()).error || {}).message || 'ok'; } catch (e) { msg = res.getContentText().slice(0, 120); }
+      return { model: m, code: res.getResponseCode(), ms: Date.now() - t0, msg: String(msg).slice(0, 200) };
+    }),
+  };
 }

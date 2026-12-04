@@ -29,6 +29,7 @@ const ROUTES = {
   'ai.status': p => aiStatus_(),
   'ai.setKey': p => aiSetKey_(p),
   'ai.analyze': p => aiAnalyze_(p),
+  'ai.diagnose': p => aiDiagnose_(),
   'settings.get': (p, u) => ({
     email: u.email, version: APP.VERSION, aiEnabled: getSetting_('ai_enabled', 'FALSE') === 'TRUE',
     driveFolderUrl: 'https://drive.google.com/drive/folders/' + props_().getProperty('ROOT_ID'),
