@@ -26,6 +26,9 @@ const ROUTES = {
   'backup.create': p => withLock_(() => backupCreate_('manual')),
   'backup.list': p => backupList_(),
   'backup.restore': p => backupRestore_(p),
+  'ai.status': p => aiStatus_(),
+  'ai.setKey': p => aiSetKey_(p),
+  'ai.analyze': p => aiAnalyze_(p),
   'settings.get': (p, u) => ({
     email: u.email, version: APP.VERSION, aiEnabled: getSetting_('ai_enabled', 'FALSE') === 'TRUE',
     driveFolderUrl: 'https://drive.google.com/drive/folders/' + props_().getProperty('ROOT_ID'),

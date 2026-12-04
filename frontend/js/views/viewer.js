@@ -3,6 +3,7 @@ import { h, svg, ICONS, sheet, toast, confirmDialog, stars, starInput, fmtDate, 
 import { api } from '../api.js';
 import { store, catName, catSchema, ensureCategories, refreshHome } from '../store.js';
 import { thumbUrl, originalBlob } from '../media.js';
+import { runAi, reviewSuggestion } from './ai.js';
 
 let current = null; // { el, id, item, cleanup }
 
@@ -162,10 +163,20 @@ function renderInfo(item) {
     h('div.viewer-actions',
       favBtn,
       h('button.btn.sm', { on: { click: () => openEditor(item) } }, svg(ICONS.edit), '編輯'),
+      h('button.btn.sm', { on: { click: () => runAi(item, applied) } }, '✨ AI 分析'),
+      item.AI_Analysis ? h('button.btn.sm', { on: { click: () => reviewSuggestion(item, item.AI_Analysis, applied) } }, '查看 AI 建議') : null,
       h('button.btn.sm', { on: { click: setCover } }, svg(ICONS.cover), '設為封面'),
       h('button.btn.sm.danger', { on: { click: remove } }, svg(ICONS.trash), '刪除')),
     h('dl.kv', kv),
   ].filter(Boolean));
+}
+
+function applied(updated) {
+  if (!current || current.id !== updated.ID) return;
+  current.item = updated;
+  renderInfo(updated);
+  syncLists(updated);
+  store.home = null;
 }
 
 async function save(fields) {

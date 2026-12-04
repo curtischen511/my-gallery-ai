@@ -25,14 +25,14 @@ async function save(it) {
 }
 
 /** 準備檔案（雜湊、縮圖、EXIF），加入佇列 */
-export async function enqueue(files, category, meta = {}) {
+export async function enqueue(files, category, meta = {}, opts = {}) {
   const added = [];
   for (const file of files) {
     const mime = mimeOf(file);
     const it = {
       uploadId: 'U' + crypto.randomUUID().replace(/-/g, ''),
       name: file.name || 'photo.jpg', mime, size: file.size, category,
-      meta: { ...meta }, state: 'preparing', progress: 0, error: '', createdAt: Date.now() + added.length,
+      meta: { ...meta }, ai: !!opts.ai, state: 'preparing', progress: 0, error: '', createdAt: Date.now() + added.length,
     };
     if (file.size > CONFIG.MAX_FILE_SIZE) { it.state = 'error'; it.error = '檔案超過 200MB'; await save(it); continue; }
     it.file = file;
@@ -147,6 +147,13 @@ async function uploadOne(it) {
     }, { retries: 3 });
     if (it.thumb && fin.item) await primeThumb(fin.item.ID, it.thumb);
     it.state = 'done'; it.item = fin.item;
+    if (it.ai && fin.item) {
+      it.aiState = 'running'; await save(it);
+      try {
+        const r = await api('ai.analyze', { id: fin.item.ID, markReview: true }, { retries: 0 });
+        it.item = r.item; it.aiState = 'done';
+      } catch (e) { it.aiState = 'failed'; it.aiError = e.message; }
+    }
     delete it.file; // 完成後釋放原檔空間
     await save(it);
     window.dispatchEvent(new CustomEvent('mg:uploaded', { detail: fin.item }));

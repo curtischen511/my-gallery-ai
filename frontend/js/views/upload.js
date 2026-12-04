@@ -27,7 +27,7 @@ export async function renderUpload(view, query) {
     await enqueue([...files], category, {
       title: titleIn.value.trim(), eventDate: dateIn.value, city: cityIn.value.trim(), country: countryIn.value.trim(),
       tags: tagsIn.value, rating: meta.rating, favorite: meta.favorite,
-    });
+    }, { ai: aiIn.checked });
   };
   camInput.onchange = () => { onFiles(camInput.files); camInput.value = ''; };
   picker.onchange = () => { onFiles(picker.files); picker.value = ''; };
@@ -38,6 +38,8 @@ export async function renderUpload(view, query) {
   const cityIn = h('input', { type: 'text', placeholder: '例：新竹市' });
   const tagsIn = h('input', { type: 'text', placeholder: '以逗號分隔' });
   const favIn = h('input', { type: 'checkbox', on: { change: () => { meta.favorite = favIn.checked; } } });
+  const aiIn = h('input', { type: 'checkbox', checked: localStorage.getItem('mg_auto_ai') === '1',
+    on: { change: () => localStorage.setItem('mg_auto_ai', aiIn.checked ? '1' : '0') } });
 
   const drop = h('div.dropzone',
     svg(ICONS.image), h('div', h('b', '拍照或選擇圖片')),
@@ -45,7 +47,9 @@ export async function renderUpload(view, query) {
     h('div.btns',
       h('button.btn.primary', { type: 'button', on: { click: () => camInput.click() } }, svg(ICONS.camera), '拍照'),
       h('button.btn', { type: 'button', on: { click: () => picker.click() } }, svg(ICONS.image), '從相簿／檔案選擇')),
-    camInput, picker);
+    camInput, picker,
+    h('label.switch', { style: { marginTop: '14px', textAlign: 'left', fontSize: '13px' } },
+      h('span', '✨ 上傳後讓 AI 分析', h('br'), h('small.muted', '照片會傳送給 Google Gemini 辨識；私人照片請勿勾選')), aiIn));
   ['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('drag'); }));
   ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('drag'); }));
   drop.addEventListener('drop', e => onFiles(e.dataTransfer.files));
@@ -92,7 +96,10 @@ function qItem(it) {
   if (it.thumb) thumb.src = URL.createObjectURL(it.thumb);
   const pct = Math.round((it.progress || 0) * 100);
   const cls = it.state === 'error' || it.state === 'duplicate' ? 'err' : it.state === 'done' ? 'ok' : '';
-  const status = it.state === 'uploading' ? `上傳中 ${pct}%` : (it.error || STATE_TEXT[it.state]);
+  let status = it.state === 'uploading' ? `上傳中 ${pct}%` : (it.error || STATE_TEXT[it.state]);
+  if (it.state === 'done' && it.aiState === 'running') status = '上傳成功，AI 分析中…';
+  if (it.state === 'done' && it.aiState === 'done') status = '上傳成功，AI 建議待確認（點「查看／編輯」）';
+  if (it.state === 'done' && it.aiState === 'failed') status = '上傳成功（AI 分析失敗：' + (it.aiError || '') + '）';
   const actions = [];
   if (it.state === 'error' || it.state === 'waiting') {
     actions.push(h('button.btn.sm', { on: { click: () => retry(it.uploadId) } }, svg(ICONS.retry), '重試'));

@@ -32,7 +32,7 @@ export async function renderSettings(view) {
   try {
     const st = await api('settings.get');
     info.replaceChildren(
-      row('AI 智慧分析', st.aiEnabled ? '已啟用' : '尚未設定（V1.1）。目前可正常手動收藏。', null),
+      aiRow(st),
       row('Google Drive 資料夾', 'My_Gallery_AI', h('a.btn.sm', { href: st.driveFolderUrl, target: '_blank', rel: 'noopener' }, svg(ICONS.drive), '開啟')),
       row('資料庫（Google Sheets）', 'My_Gallery_AI_DB', h('a.btn.sm', { href: st.dbUrl, target: '_blank', rel: 'noopener' }, '開啟')),
       row('版本', `後端 ${st.version}`, null));
@@ -100,4 +100,32 @@ async function openTrash() {
     } catch (e) { box.replaceChildren(h('div.empty', e.message)); }
   };
   load();
+}
+
+function aiRow(st) {
+  const sub = h('small', st.aiEnabled ? '已啟用（Google Gemini）' : '尚未設定。未設定時仍可正常手動收藏。');
+  const btn = h('button.btn.sm', { on: { click: () => openAiKey(sub) } }, st.aiEnabled ? '更換金鑰' : '設定');
+  return h('div.panel-row', h('div.pr-text', h('b', 'AI 智慧分析'), sub), btn);
+}
+
+function openAiKey(sub) {
+  const input = h('input', { type: 'password', placeholder: '貼上 Gemini API 金鑰', autocomplete: 'off' });
+  const saveBtn = h('button.btn.primary', '驗證並儲存');
+  const s = sheet('設定 AI 金鑰', h('div.form',
+    h('p.muted', { style: { margin: 0, fontSize: '13px' } },
+      '金鑰只保存在您的 Google Apps Script 後端，不會存在手機或瀏覽器。可到 Google AI Studio 免費申請。'),
+    h('div.field', h('label', 'Gemini API 金鑰'), input)),
+  [h('button.btn.danger', { on: { click: async () => {
+      if (!await confirmDialog('停用 AI？', '會刪除已儲存的金鑰。', { okText: '停用', danger: true })) return;
+      await api('ai.setKey', { key: '' }); sub.textContent = '尚未設定。'; s.close(); toast('已停用 AI');
+    } } }, '停用'),
+   h('button.btn', { on: { click: () => s.close() } }, '取消'), saveBtn]);
+  saveBtn.onclick = async () => {
+    saveBtn.disabled = true;
+    try {
+      const r = await api('ai.setKey', { key: input.value.trim() }, { retries: 0 });
+      sub.textContent = '已啟用（' + r.model + '）';
+      s.close(); toast('AI 已啟用');
+    } catch (e) { toast(e.message, 'err'); saveBtn.disabled = false; }
+  };
 }

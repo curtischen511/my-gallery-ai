@@ -4,7 +4,7 @@
  */
 const APP = {
   NAME: 'My Gallery AI',
-  VERSION: '1.0.0-a',
+  VERSION: '1.1.0',
   SCHEMA_VERSION: 1,
   ROOT_FOLDER: 'My_Gallery_AI',
   DB_NAME: 'My_Gallery_AI_DB',
