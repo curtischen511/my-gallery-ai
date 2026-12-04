@@ -53,7 +53,15 @@ function withLock_(fn) {
   }
 }
 
+const DATE_ONLY_COLUMNS = ['Event_Date', 'Start_Date', 'End_Date', 'Date'];
+
 function decodeCell_(col, v) {
+  if (v instanceof Date) {
+    // 防護：若儲存格曾被 Sheets 自動轉成日期，轉回字串
+    v = DATE_ONLY_COLUMNS.indexOf(col) >= 0
+      ? Utilities.formatDate(v, APP.TZ, 'yyyy-MM-dd')
+      : Utilities.formatDate(v, APP.TZ, "yyyy-MM-dd'T'HH:mm:ssXXX");
+  }
   if (v === '' || v === null || v === undefined) {
     if (BOOL_COLUMNS.indexOf(col) >= 0) return false;
     if (NUMBER_COLUMNS.indexOf(col) >= 0) return 0;
@@ -100,7 +108,9 @@ function insertRow_(name, obj) {
   const sh = sheet_(name);
   const headers = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(String);
   const row = headers.map(h => encodeCell_(h, obj[h]));
-  sh.appendRow(row);
+  // 不用 appendRow：它會自動把 "2026-03-15" 轉成日期。先設純文字格式再寫入。
+  const r = sh.getLastRow() + 1;
+  sh.getRange(r, 1, 1, headers.length).setNumberFormat('@').setValues([row]);
   return obj;
 }
 
@@ -110,8 +120,8 @@ function updateRow_(name, rowNum, obj) {
   const headers = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(String);
   const range = sh.getRange(rowNum, 1, 1, headers.length);
   const cur = range.getValues()[0];
-  const next = headers.map((h, j) => (h in obj ? encodeCell_(h, obj[h]) : cur[j]));
-  range.setValues([next]);
+  const next = headers.map((h, j) => (h in obj ? encodeCell_(h, obj[h]) : encodeCell_(h, decodeCell_(h, cur[j]))));
+  range.setNumberFormat('@').setValues([next]);
 }
 
 /** 移除內部欄位後回傳給前端 */

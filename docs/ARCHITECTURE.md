@@ -282,4 +282,5 @@ My_Gallery_AI/
 |---|---|---|
 | 2026-12-04 | 前端託管 | **GitHub Pages PWA ＋ GAS API** |
 | 2026-12-04 | 使用者範圍 | **單一使用者**（白名單一個 Google 帳號；GAS 以擁有者身分執行） |
+| 2026-12-04 | 上傳與讀圖路徑（修正第 1 節） | 前端**不取得 Drive 權限**。Google 登入只用一次換取後端核發的 30 天 session token；原檔由前端切成 4MB 分塊 → GAS 轉送到 Drive 可續傳工作階段（`upload.begin/chunk/status/finish`）；縮圖與原圖由 GAS 以 base64 回傳，前端快取。原因：`drive.file` 權限無法上傳到 GAS 建立的資料夾，且手機 PWA 每小時重新取得權杖體驗不佳。 |
 | 待定 | AI 供應商 | V1.1 開始前決定 |
