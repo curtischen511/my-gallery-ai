@@ -6,7 +6,9 @@
 
 1. 準備一個 GitHub 帳號（已有可略過）。
 2. 前端網址會是 `https://<您的帳號>.github.io/my-gallery-ai/`。
-3. 若本機尚未登入 GitHub CLI，請在 Claude Code 輸入：`! gh auth login`
+3. 本機尚未安裝 GitHub CLI。請安裝後登入（在 Claude Code 輸入）：
+   - `! winget install --id GitHub.cli`
+   - 重新開啟終端機後：`! gh auth login`
 
 > Repo 可設為 Private，但 GitHub Pages 對 Private repo 需付費方案；
 > 前端程式碼不含任何金鑰或個人資料（資料都在您的 Google Drive），設為 Public 是安全的。
