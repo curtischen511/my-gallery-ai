@@ -27,7 +27,8 @@ function aiSetKey_(p) {
     setSetting_('ai_enabled', 'FALSE');
     return { configured: false };
   }
-  if (!/^[A-Za-z0-9_\-]{20,}$/.test(key)) throw apiError_('BAD_REQUEST', '金鑰格式不正確');
+  // 只做基本檢查（Google 金鑰有 AIza… 與新版 AQ.… 等格式），實際有效性由下方 API 呼叫驗證
+  if (key.length < 20 || /\s/.test(key)) throw apiError_('BAD_REQUEST', '金鑰格式不正確，請確認完整複製');
   const model = pickModel_(key);
   props_().setProperty('GEMINI_API_KEY', key);
   props_().setProperty('AI_MODEL', model);
