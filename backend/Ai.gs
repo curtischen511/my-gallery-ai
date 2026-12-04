@@ -46,12 +46,14 @@ function pickModel_(key) {
   const models = (JSON.parse(res.getContentText()).models || [])
     .filter(m => (m.supportedGenerationMethods || []).indexOf('generateContent') >= 0)
     .map(m => m.name.replace(/^models\//, ''))
-    .filter(n => /flash/.test(n) && !/(lite|image|tts|live|audio|thinking|exp|preview|8b)/.test(n));
-  if (!models.length) throw apiError_('AI_NO_MODEL', '找不到可用的 Gemini Flash 模型');
-  // 版本號最大者優先；同版本偏好不帶日期後綴的穩定名稱
+    .filter(n => /^gemini-/.test(n) && !/(image|tts|live|audio|embed|exp|preview|8b|neon|pro)/.test(n));
+  if (!models.length) throw apiError_('AI_NO_MODEL', '找不到可用的 Gemini 模型');
+  // 偏好：AI Studio 免費預設的 Hydrogen → Flash → Lite → 其他；同類版本號大者優先
   const ver = n => { const m = /gemini-(\d+(?:\.\d+)?)/.exec(n); return m ? Number(m[1]) : 0; };
-  models.sort((a, b) => (ver(b) - ver(a)) || (a.length - b.length));
+  const rank = n => /hydrogen/.test(n) ? 0 : (/flash/.test(n) && !/lite/.test(n)) ? 1 : /lite/.test(n) ? 2 : 3;
+  models.sort((a, b) => (rank(a) - rank(b)) || (ver(b) - ver(a)) || (a.length - b.length));
   props_().setProperty('AI_MODELS', JSON.stringify(models.slice(0, 5)));
+  props_().setProperty('AI_MODEL', models[0]);
   return models[0];
 }
 
@@ -66,6 +68,7 @@ function aiAnalyze_(p) {
   if (!media) throw apiError_('AI_UNSUPPORTED', '此檔案類型無法分析');
   const category = r.Category;
   const prompt = aiPrompt_(category, r);
+  if (props_().getProperty('MODEL_PICK_V') !== '2') { pickModel_(key); props_().setProperty('MODEL_PICK_V', '2'); }
   const model = props_().getProperty('AI_MODEL') || pickModel_(key);
 
   const body = {
@@ -73,12 +76,13 @@ function aiAnalyze_(p) {
       { inline_data: { mime_type: media.mime, data: Utilities.base64Encode(media.bytes) } },
       { text: prompt },
     ] }],
-    generationConfig: { temperature: 0.2, responseMimeType: 'application/json' },
+    // 降低思考強度以加快速度；若 API 不接受此參數會自動移除後重送
+    generationConfig: { temperature: 0.2, responseMimeType: 'application/json', thinkingConfig: { thinkingLevel: 'low' } },
   };
   if (!props_().getProperty('AI_MODELS')) { try { pickModel_(key); } catch (e) { /* ignore */ } }
   let list = [];
   try { list = JSON.parse(props_().getProperty('AI_MODELS') || '[]'); } catch (e) { /* ignore */ }
-  const candidates = [model].concat(list.filter(m => m !== model)).slice(0, 3);
+  const candidates = [model].concat(list.filter(m => m !== model)).slice(0, 2);
   let res, code, usedModel = model;
   outer:
   for (const m of candidates) {
@@ -89,6 +93,11 @@ function aiAnalyze_(p) {
       });
       code = res.getResponseCode();
       usedModel = m;
+      if (code === 400 && /thinking/i.test(res.getContentText()) && body.generationConfig.thinkingConfig) {
+        delete body.generationConfig.thinkingConfig;
+        attempt--;
+        continue;
+      }
       if (code === 200) break outer;
       if (code === 503 || code === 500) { Utilities.sleep(2500 * (attempt + 1)); continue; }
       if (code === 429 || code === 404) break; // 換下一個模型（額度依模型分開計算）
