@@ -10,7 +10,7 @@ const APP = {
   DB_NAME: 'My_Gallery_AI_DB',
   TZ: 'Asia/Taipei',
   // Google Cloud OAuth 用戶端 ID（非機密）。也可存於 Script Property: OAUTH_CLIENT_ID
-  OAUTH_CLIENT_ID: '',
+  OAUTH_CLIENT_ID: '636781736646-n9j03hln04ij3uvtor46t533mf4n7m71.apps.googleusercontent.com',
   SESSION_DAYS: 30,
   CHUNK_SIZE: 4 * 1024 * 1024,          // 每塊 4MB（必須為 256KB 倍數）
   MAX_ORIGINAL_INLINE: 40 * 1024 * 1024,  // 透過 API 回傳原檔的上限

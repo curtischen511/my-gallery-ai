@@ -1,0 +1,39 @@
+// IndexedDB：縮圖快取、上傳佇列（含原檔 Blob，App 關閉後仍保留）
+const DB_NAME = 'my-gallery-ai';
+const VERSION = 1;
+let dbp;
+
+function open() {
+  if (dbp) return dbp;
+  dbp = new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains('thumbs')) db.createObjectStore('thumbs');
+      if (!db.objectStoreNames.contains('queue')) db.createObjectStore('queue', { keyPath: 'uploadId' });
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  return dbp;
+}
+
+async function tx(store, mode, fn) {
+  const db = await open();
+  return new Promise((resolve, reject) => {
+    const t = db.transaction(store, mode);
+    const s = t.objectStore(store);
+    const r = fn(s);
+    t.oncomplete = () => resolve(r && 'result' in r ? r.result : undefined);
+    t.onerror = () => reject(t.error);
+    t.onabort = () => reject(t.error);
+  });
+}
+
+export const idb = {
+  get: (store, key) => tx(store, 'readonly', s => s.get(key)),
+  put: (store, val, key) => tx(store, 'readwrite', s => (key === undefined ? s.put(val) : s.put(val, key))),
+  del: (store, key) => tx(store, 'readwrite', s => s.delete(key)),
+  all: (store) => tx(store, 'readonly', s => s.getAll()),
+  clear: (store) => tx(store, 'readwrite', s => s.clear()),
+};

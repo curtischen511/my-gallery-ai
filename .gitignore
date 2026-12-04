@@ -1,3 +1,6 @@
 backend/DevConfig.gs
 .env
 node_modules/
+*.jpg
+*.jpeg
+!frontend/**
