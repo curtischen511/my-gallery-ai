@@ -4,6 +4,7 @@ import { api, cached } from '../api.js';
 import { store } from '../store.js';
 import { thumbUrl } from '../media.js';
 import { openViewer } from './viewer.js';
+import { cityInput, shopHelper } from '../place.js';
 
 export async function renderRestaurants(view, query) {
   const f = { city: query.get('city') || '', type: query.get('type') || '', q: '', sort: 'recent' };
@@ -114,7 +115,7 @@ async function openRestaurant(r) {
     [h('dt', '最近'), h('dd', r.lastDate || '—')]);
   const actions = h('div.viewer-actions',
     !r.unknown ? h('a.btn.sm', { href: r.mapUrl || `https://www.google.com/maps/search/?api=1&query=${mapQ}`, target: '_blank', rel: 'noopener' }, '📍 地圖') : null,
-    h('button.btn.sm', { on: { click: () => rename(r, s) } }, svg(ICONS.edit), r.unknown ? '設定店名' : '修改店名／縣市'));
+    h('button.btn.sm', { on: { click: () => rename(r, s) } }, svg(ICONS.edit), r.unknown ? '設定店名' : '修改店名／地址'));
   const s = sheet(r.name, h('div', r.unconfirmed ? h('p.badge.warn', { style: { display: 'block', padding: '6px 10px' } }, 'AI 辨識的店名或縣市尚未確認，可按「修改店名」確認') : null,
     info, actions, h('h4', { style: { margin: '14px 0 8px' } }, `照片（${r.count}）`), photos),
     [h('button.btn', { on: { click: () => s.close() } }, '關閉')]);
@@ -126,16 +127,25 @@ async function openRestaurant(r) {
 
 function rename(r, parent) {
   const name = h('input', { type: 'text', value: r.unknown ? '' : r.name, placeholder: '店名' });
-  const city = h('input', { type: 'text', value: r.city, placeholder: '例：新竹市' });
+  const city = cityInput(r.city);
+  const addr = h('input', { type: 'text', value: r.address || '', placeholder: '可按「查地址」自動帶入' });
+  let mapUrl = '';
+  addr.addEventListener('input', () => { mapUrl = ''; });
+  const helper = shopHelper(name, {
+    getCity: () => city.value.trim(),
+    onPick: p => { if (p.city) city.value = p.city; if (p.address) addr.value = p.address; mapUrl = p.mapUrl || ''; },
+  });
   const btn = h('button.btn.primary', '儲存');
-  const s = sheet(r.unknown ? '設定店名' : '修改店名／縣市', h('div.form',
+  const s = sheet(r.unknown ? '設定店名' : '修改店名／地址', h('div.form',
     h('p.muted', { style: { margin: 0, fontSize: '13px' } }, `會套用到這張卡片的 ${r.count} 張照片。輸入已存在的店名可合併成同一張卡。`),
-    h('div.field', h('label', '店名'), name), h('div.field', h('label', '縣市'), city)),
+    h('div.field', h('label', '店名'), name, helper),
+    h('div.field', h('label', '縣市'), city),
+    h('div.field', h('label', '地址'), addr)),
   [h('button.btn', { on: { click: () => s.close() } }, '取消'), btn]);
   btn.onclick = async () => {
     btn.disabled = true;
     try {
-      await api('restaurant.rename', { itemIds: r.itemIds, name: name.value, city: city.value });
+      await api('restaurant.rename', { itemIds: r.itemIds, name: name.value, city: city.value, address: addr.value, mapUrl });
       s.close(); parent.close(); toast('已更新');
       location.reload();
     } catch (e) { toast(e.message, 'err'); btn.disabled = false; }

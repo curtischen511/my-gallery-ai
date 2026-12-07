@@ -33,6 +33,11 @@ const ROUTES = {
   'restaurants': p => restaurants_(p),
   'restaurant.items': p => restaurantItems_(p),
   'restaurant.rename': p => restaurantRename_(p),
+  'group.items': p => groupItems_(p),
+  'group.merge': p => groupMerge_(p),
+  'group.ungroup': p => groupUngroup_(p),
+  'group.rename': p => groupRename_(p),
+  'place.lookup': p => placeLookup_(p),
   'settings.get': (p, u) => ({
     email: u.email, version: APP.VERSION, aiEnabled: getSetting_('ai_enabled', 'FALSE') === 'TRUE',
     driveFolderUrl: 'https://drive.google.com/drive/folders/' + props_().getProperty('ROOT_ID'),

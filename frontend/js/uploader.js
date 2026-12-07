@@ -1,4 +1,4 @@
-// 上傳佇列：原檔存在 IndexedDB，斷網或關閉 App 後可接續。
+// 上傳佇列：選檔當下就把原檔位元組複製到 IndexedDB，斷網、關閉 App 或 iOS 清除暫存檔後仍可接續。
 import { CONFIG, mimeOf } from './config.js';
 import { api, isRetryable, sleep } from './api.js';
 import { idb } from './idb.js';
@@ -6,13 +6,23 @@ import { sha256, blobToBase64, exifDate, makeImageThumb, makePdfThumb, primeThum
 
 const listeners = new Set();
 let running = false;
-let items = [];   // 記憶體中的佇列快照
+let items = [];            // 記憶體中的佇列快照（不含原檔位元組）
+const mem = new Map();     // uploadId → ArrayBuffer（本次開啟 App 期間的原檔，免重讀 IndexedDB）
+
+export const LOST_FILE_MSG = '手機已清除這張圖片的暫存檔，請按「重新選擇」再選一次同一張圖片';
 
 export function onQueueChange(fn) { listeners.add(fn); fn(items); return () => listeners.delete(fn); }
 const emit = () => listeners.forEach(fn => fn(items));
 
 export async function loadQueue() {
   items = (await idb.all('queue')).sort((a, b) => a.createdAt - b.createdAt);
+  // 舊版佇列（只存 File 參照）：檢查檔案是否還讀得到
+  for (const it of items) {
+    if (it.file && !it.hasData && it.state !== 'done') {
+      try { await storeData(it, await it.file.arrayBuffer()); delete it.file; await save(it); }
+      catch { markLost(it); await save(it); }
+    }
+  }
   emit();
   if (items.some(i => i.state !== 'done')) processQueue();
 }
@@ -24,9 +34,66 @@ async function save(it) {
   emit();
 }
 
-/** 準備檔案（雜湊、縮圖、EXIF），加入佇列 */
+async function storeData(it, buf) {
+  mem.set(it.uploadId, buf);
+  it.hasData = true;
+  try { await idb.put('files', buf, it.uploadId); it.volatile = false; }
+  catch { it.volatile = true; /* 空間不足：只留在記憶體，關閉 App 前要傳完 */ }
+}
+
+async function getData(it) {
+  if (mem.has(it.uploadId)) return mem.get(it.uploadId);
+  const buf = await idb.get('files', it.uploadId).catch(() => null);
+  if (buf) { mem.set(it.uploadId, buf); return buf; }
+  if (it.file) return it.file.arrayBuffer(); // 舊版
+  return null;
+}
+
+async function dropData(uploadId) {
+  mem.delete(uploadId);
+  await idb.del('files', uploadId).catch(() => {});
+}
+
+function markLost(it) {
+  it.state = 'error'; it.lost = true; it.hasData = false; it.error = LOST_FILE_MSG;
+  delete it.file;
+}
+
+const isLostError = e => e && (e.name === 'NotFoundError' || e.name === 'NotReadableError' ||
+  /can ?not be found|could not be found|not readable/i.test(e.message || ''));
+
+/** 讀檔、算雜湊、產生縮圖（不動原檔） */
+async function prepare(it, file) {
+  const buf = await file.arrayBuffer();          // 立刻複製位元組（iOS 暫存檔之後可能消失）
+  const blob = new Blob([buf], { type: it.mime });
+  it.size = buf.byteLength;
+  it.hash = await sha256(blob);
+  await storeData(it, buf);
+  if (it.mime.startsWith('image/')) {
+    it.meta.eventDate = it.meta.eventDate || await exifDate(new File([blob], it.name, { type: it.mime }));
+    try { await setThumb(it, await makeImageThumb(blob)); } catch { /* HEIC 等無法解碼：由後端以 Drive 縮圖補上 */ }
+  } else if (it.mime === 'application/pdf') {
+    try { await setThumb(it, await makePdfThumb(blob)); } catch { /* 交由 Drive 縮圖 */ }
+  }
+}
+
+async function setThumb(it, t) {
+  it.thumbBuf = await t.blob.arrayBuffer();
+  it.thumbType = t.blob.type;
+  it.width = t.width; it.height = t.height;
+}
+
+export const thumbBlob = it => it.thumbBuf ? new Blob([it.thumbBuf], { type: it.thumbType || 'image/jpeg' })
+  : (it.thumb instanceof Blob ? it.thumb : null);
+
+/**
+ * 加入佇列。opts.group = { title } 時，這批檔案會合併成同一組（同一個 Drive 子資料夾）。
+ */
 export async function enqueue(files, category, meta = {}, opts = {}) {
   const added = [];
+  const group = opts.group && files.length > 1
+    ? { id: 'S' + crypto.randomUUID().replace(/-/g, '').slice(0, 16), title: opts.group.title || '' } : null;
+  let order = 0;
   for (const file of files) {
     const mime = mimeOf(file);
     const it = {
@@ -34,26 +101,15 @@ export async function enqueue(files, category, meta = {}, opts = {}) {
       name: file.name || 'photo.jpg', mime, size: file.size, category,
       meta: { ...meta }, ai: !!opts.ai, state: 'preparing', progress: 0, error: '', createdAt: Date.now() + added.length,
     };
+    if (group) { it.group = group; it.groupOrder = ++order; it.groupSize = files.length; }
     if (file.size > CONFIG.MAX_FILE_SIZE) { it.state = 'error'; it.error = '檔案超過 200MB'; await save(it); continue; }
-    it.file = file;
     await save(it);
     try {
-      it.hash = await sha256(file);
-      if (mime.startsWith('image/')) {
-        it.meta.eventDate = it.meta.eventDate || await exifDate(file);
-        try {
-          const t = await makeImageThumb(file);
-          Object.assign(it, { thumb: t.blob, width: t.width, height: t.height });
-        } catch { /* HEIC 等無法在此瀏覽器解碼：由後端以 Drive 縮圖補上 */ }
-      } else if (mime === 'application/pdf') {
-        try {
-          const t = await makePdfThumb(file);
-          Object.assign(it, { thumb: t.blob, width: t.width, height: t.height });
-        } catch { /* 交由 Drive 縮圖 */ }
-      }
+      await prepare(it, file);
       it.state = 'pending';
     } catch (e) {
-      it.state = 'error'; it.error = '檔案讀取失敗：' + e.message;
+      if (isLostError(e)) markLost(it);
+      else { it.state = 'error'; it.error = '檔案讀取失敗：' + (e.message || e.name); }
     }
     await save(it);
     added.push(it);
@@ -62,9 +118,24 @@ export async function enqueue(files, category, meta = {}, opts = {}) {
   return added;
 }
 
+/** 暫存檔遺失後，讓使用者重新選擇同一張圖片 */
+export async function replaceFile(uploadId, file) {
+  const it = items.find(i => i.uploadId === uploadId);
+  if (!it) return;
+  it.name = file.name || it.name;
+  it.mime = mimeOf(file);
+  it.state = 'preparing'; it.error = ''; it.lost = false; it.restart = true; it.progress = 0;
+  await save(it);
+  try { await prepare(it, file); it.state = 'pending'; }
+  catch (e) { it.state = 'error'; it.error = '檔案讀取失敗：' + (e.message || e.name); }
+  await save(it);
+  processQueue();
+}
+
 export async function retry(uploadId, opts = {}) {
   const it = items.find(i => i.uploadId === uploadId);
   if (!it) return;
+  if (it.lost) return;
   Object.assign(it, { state: 'pending', error: '' }, opts);
   await save(it);
   processQueue();
@@ -72,12 +143,13 @@ export async function retry(uploadId, opts = {}) {
 
 export async function remove(uploadId) {
   await idb.del('queue', uploadId);
+  await dropData(uploadId);
   items = items.filter(i => i.uploadId !== uploadId);
   emit();
 }
 
 export async function clearDone() {
-  for (const it of items.filter(i => i.state === 'done')) await idb.del('queue', it.uploadId);
+  for (const it of items.filter(i => i.state === 'done')) { await idb.del('queue', it.uploadId); await dropData(it.uploadId); }
   items = items.filter(i => i.state !== 'done');
   emit();
 }
@@ -102,10 +174,16 @@ async function uploadOne(it) {
   it.state = 'uploading'; it.error = '';
   await save(it);
   try {
+    let data;
+    try { data = await getData(it); } catch (e) { if (isLostError(e)) { markLost(it); return save(it); } throw e; }
+    if (!data) { markLost(it); return save(it); }
+    const file = new Blob([data], { type: it.mime });
+
     const begin = await api('upload.begin', {
       uploadId: it.uploadId, category: it.category, fileName: it.name, mimeType: it.mime,
-      size: it.size, hash: it.hash, device: navigator.userAgent.slice(0, 100),
+      size: file.size, hash: it.hash, device: navigator.userAgent.slice(0, 100),
       allowDuplicate: !!it.allowDuplicate, restart: !!it.restart,
+      group: it.group ? { id: it.group.id, title: it.group.title } : null,
     });
     it.restart = false;
     if (begin.status === 'duplicate') {
@@ -117,12 +195,12 @@ async function uploadOne(it) {
     if (begin.status !== 'registered') {
       let offset = begin.offset || 0;
       const chunk = begin.chunkSize || CONFIG.CHUNK_SIZE;
-      while (offset < it.size) {
-        it.progress = offset / it.size; await save(it);
-        const data = await blobToBase64(it.file.slice(offset, offset + chunk));
+      while (offset < file.size) {
+        it.progress = offset / file.size; await save(it);
+        const b64 = await blobToBase64(file.slice(offset, offset + chunk));
         let r;
         try {
-          r = await api('upload.chunk', { uploadId: it.uploadId, offset, data }, { retries: 1 });
+          r = await api('upload.chunk', { uploadId: it.uploadId, offset, data: b64 }, { retries: 1 });
         } catch (e) {
           if (e.code === 'SESSION_EXPIRED') { it.restart = true; throw e; }
           if (!isRetryable(e)) throw e;
@@ -139,25 +217,23 @@ async function uploadOne(it) {
     }
     it.progress = 1; await save(it);
 
+    const tb = thumbBlob(it);
     const fin = await api('upload.finish', {
       uploadId: it.uploadId,
-      thumbData: it.thumb ? await blobToBase64(it.thumb) : '',
-      thumbMime: it.thumb?.type || '',
+      thumbData: tb ? await blobToBase64(tb) : '',
+      thumbMime: tb?.type || '',
       meta: { ...it.meta, width: it.width || 0, height: it.height || 0 },
+      groupOrder: it.groupOrder || 0,
     }, { retries: 3 });
-    if (it.thumb && fin.item) await primeThumb(fin.item.ID, it.thumb);
+    if (tb && fin.item) await primeThumb(fin.item.ID, tb);
     it.state = 'done'; it.item = fin.item;
-    if (it.ai && fin.item) {
-      it.aiState = 'running'; await save(it);
-      try {
-        const r = await api('ai.analyze', { id: fin.item.ID, autoApply: true }, { retries: 0 });
-        it.item = r.item; it.aiState = 'done';
-      } catch (e) { it.aiState = 'failed'; it.aiError = e.message; }
-    }
-    delete it.file; // 完成後釋放原檔空間
+    await dropData(it.uploadId); // 完成後釋放原檔空間
+    delete it.file; it.hasData = false;
     await save(it);
     window.dispatchEvent(new CustomEvent('mg:uploaded', { detail: fin.item }));
+    await runAiAfter(it);
   } catch (e) {
+    if (isLostError(e)) { markLost(it); return save(it); }
     if (it.restart && (it.restarts || 0) < 2) {
       it.restarts = (it.restarts || 0) + 1;
       it.state = 'pending';
@@ -171,6 +247,31 @@ async function uploadOne(it) {
       it.state = 'error'; it.error = e.message || String(e);
       await save(it);
     }
+  }
+}
+
+/** AI：單張直接分析；同一組等全部傳完，只分析第一張，再把結果帶入同組其他張 */
+async function runAiAfter(it) {
+  if (!it.ai || !it.item) return;
+  if (!it.group) {
+    it.aiState = 'running'; await save(it);
+    try {
+      const r = await api('ai.analyze', { id: it.item.ID, autoApply: true }, { retries: 0 });
+      it.item = r.item; it.aiState = 'done';
+    } catch (e) { it.aiState = 'failed'; it.aiError = e.message; }
+    return save(it);
+  }
+  const members = items.filter(x => x.group && x.group.id === it.group.id);
+  if (members.length < (it.groupSize || 0) || members.some(x => x.state !== 'done' && x.state !== 'duplicate' && x.state !== 'error')) return;
+  const done = members.filter(x => x.state === 'done' && x.item).sort((a, b) => a.groupOrder - b.groupOrder);
+  if (!done.length || done.some(x => x.aiState)) return;
+  for (const m of done) { m.aiState = 'running'; await save(m); }
+  try {
+    const r = await api('ai.analyze', { id: done[0].item.ID, autoApply: true, propagate: true }, { retries: 0 });
+    for (const m of done) { m.aiState = 'done'; if (m === done[0]) m.item = r.item; await save(m); }
+    window.dispatchEvent(new CustomEvent('mg:uploaded', { detail: r.item }));
+  } catch (e) {
+    for (const m of done) { m.aiState = 'failed'; m.aiError = e.message; await save(m); }
   }
 }
 

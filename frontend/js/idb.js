@@ -1,6 +1,6 @@
-// IndexedDB：縮圖快取、上傳佇列（含原檔 Blob，App 關閉後仍保留）
+// IndexedDB：縮圖快取、上傳佇列、待上傳原檔（以 ArrayBuffer 保存位元組，App 關閉後仍保留）
 const DB_NAME = 'my-gallery-ai';
-const VERSION = 1;
+const VERSION = 2;
 let dbp;
 
 function open() {
@@ -11,6 +11,9 @@ function open() {
       const db = req.result;
       if (!db.objectStoreNames.contains('thumbs')) db.createObjectStore('thumbs');
       if (!db.objectStoreNames.contains('queue')) db.createObjectStore('queue', { keyPath: 'uploadId' });
+      // iOS Safari 的 File 只是暫存檔參照，之後可能被系統清除（"The object can not be found here."）。
+      // 因此選檔當下就把位元組複製一份存在這裡。
+      if (!db.objectStoreNames.contains('files')) db.createObjectStore('files');
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);

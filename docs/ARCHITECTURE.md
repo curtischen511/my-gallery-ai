@@ -284,3 +284,6 @@ My_Gallery_AI/
 | 2026-12-04 | 使用者範圍 | **單一使用者**（白名單一個 Google 帳號；GAS 以擁有者身分執行） |
 | 2026-12-04 | 上傳與讀圖路徑（修正第 1 節） | 前端**不取得 Drive 權限**。Google 登入只用一次換取後端核發的 30 天 session token；原檔由前端切成 4MB 分塊 → GAS 轉送到 Drive 可續傳工作階段（`upload.begin/chunk/status/finish`）；縮圖與原圖由 GAS 以 base64 回傳，前端快取。原因：`drive.file` 權限無法上傳到 GAS 建立的資料夾，且手機 PWA 每小時重新取得權杖體驗不佳。 |
 | 待定 | AI 供應商 | V1.1 開始前決定 |
+| 2026-12-07 | 上傳暫存 | iOS Safari 的 File 只是暫存檔參照，數天後會被系統清除（錯誤 "The object can not be found here."）。改為選檔當下把位元組複製成 ArrayBuffer 存入 IndexedDB `files`；遺失時提供「重新選擇」。 |
+| 2026-12-07 | 組合（V1.2） | Gallery 新增 `Group_ID`、`Group_Order`，新表 `Groups`；同組檔案放在分類資料夾下的子資料夾。圖庫以 `list(collapse)` 折疊成一張卡。AI 只分析第一張，再只填空白欄位帶入同組其他張。 |
+| 2026-12-07 | 店家地址 | `place.lookup`：Gemini + Google 搜尋工具查地址，無搜尋依據的結果一律丟棄；僅供使用者挑選後填入。縣市改為可選可輸入的清單，餐廳小卡比對時「臺／台」視為相同。 |

@@ -159,11 +159,13 @@ export function itemCard(item, { square = false, onClick } = {}) {
     style: square ? {} : { paddingTop: Math.min(Math.max(ratio, 0.5), 2) * 100 + '%' } },
     lazyThumb(item),
     item.Is_Favorite ? h('span.fav', svg(ICONS.heart)) : null,
-    hasUnconfirmed(item) ? h('span.badge.warn.pending', '待確認') : null);
-  return h('a.card', { href: '#/item/' + item.ID, on: onClick ? { click: e => { e.preventDefault(); onClick(item); } } : {} },
+    hasUnconfirmed(item) ? h('span.badge.warn.pending', '待確認') : null,
+    item.Group_Count > 1 ? h('span.stack', '📚 ' + item.Group_Count) : null);
+  return h('a.card', { className: 'card' + (item.Group_Count > 1 ? ' is-group' : ''), 'data-id': item.ID,
+    href: '#/item/' + item.ID, on: onClick ? { click: e => { e.preventDefault(); onClick(item); } } : {} },
     thumb,
     h('div.meta',
-      h('div.title', item.Title || '（未命名）'),
+      h('div.title', (item.Group_Count > 1 && item.Group_Title) || item.Title || '（未命名）'),
       h('div.sub', h('span', fmtDate(item.Event_Date || item.Upload_Date)), item.Rating ? stars(item.Rating) : null)));
 }
 
@@ -173,10 +175,10 @@ export function hasUnconfirmed(item) {
 }
 
 export function listRow(item, onClick) {
-  return h('div.list-row', { on: { click: () => onClick(item) } },
+  return h('div.list-row', { 'data-id': item.ID, on: { click: () => onClick(item) } },
     h('div.lthumb', lazyThumb(item)),
     h('div.ltext',
-      h('b', item.Title || '（未命名）'),
+      h('b', (item.Group_Count > 1 ? `📚 ${item.Group_Count} · ` : '') + ((item.Group_Count > 1 && item.Group_Title) || item.Title || '（未命名）')),
       h('span', [fmtDate(item.Event_Date || item.Upload_Date), item.City, item.Tags].filter(Boolean).join(' · '))),
     item.Rating ? stars(item.Rating) : null);
 }
@@ -199,5 +201,6 @@ export class Masonry {
     const i = this.heights.indexOf(Math.min(...this.heights));
     this.cols[i].appendChild(card);
     this.heights[i] += ratio + 0.25;
+    return card;
   }
 }

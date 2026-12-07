@@ -40,6 +40,15 @@ export async function renderGallery(view, query, { preset = {}, title } = {}) {
     Object.entries(SORTS).map(([k, v]) => h('option', { value: k, selected: f.sort === k }, v)));
   const modeSeg = h('div.seg', { role: 'group', 'aria-label': '顯示模式' });
   const filterBtn = h('button.chip', { on: { click: openFilters } }, svg(ICONS.filter), '篩選');
+  // 選取模式：勾選多張 → 合併成一組
+  let selecting = false;
+  const selected = new Map(); // ID → item
+  const selectBtn = h('button.chip', { on: { click: () => setSelecting(!selecting) } }, '☑ 選取');
+  const selCount = h('b');
+  const mergeBtn = h('button.btn.primary.sm', { on: { click: mergeSelected } }, '📚 合併成一組');
+  const selBar = h('div.selbar', { hidden: true },
+    h('div', selCount, h('div.muted', { style: { fontSize: '12px' } }, '點選同一分類的圖片')),
+    h('button.btn.sm', { on: { click: () => setSelecting(false) } }, '取消'), mergeBtn);
   const foodLink = h('a.chip.on', { href: '#/restaurants' }, '🍽️ 餐廳小卡');
   const activeChips = h('div.chips', { style: { marginTop: '8px' } });
   const results = h('div');
@@ -50,8 +59,55 @@ export async function renderGallery(view, query, { preset = {}, title } = {}) {
       svg(ICONS.search), search),
     h('div', { style: { marginTop: '12px' } }, catChips),
     activeChips,
-    h('div.toolbar', countEl, foodLink, filterBtn, sortSel, modeSeg),
-    results, more);
+    h('div.toolbar', countEl, foodLink, filterBtn, selectBtn, sortSel, modeSeg),
+    results, more, selBar);
+
+  function setSelecting(on) {
+    selecting = on;
+    selected.clear();
+    selectBtn.classList.toggle('on', on);
+    results.classList.toggle('selecting', on);
+    results.querySelectorAll('.sel').forEach(n => n.classList.remove('sel'));
+    updateSelBar();
+  }
+  function updateSelBar() {
+    selBar.hidden = !selecting;
+    const n = [...selected.values()].reduce((a, it) => a + (it.Group_Count > 1 ? it.Group_Count : 1), 0);
+    selCount.textContent = `已選 ${n} 張`;
+    mergeBtn.disabled = n < 2;
+  }
+  function toggleSelect(item) {
+    const el = results.querySelector(`[data-id="${item.ID}"]`);
+    if (selected.has(item.ID)) selected.delete(item.ID); else selected.set(item.ID, item);
+    el?.classList.toggle('sel', selected.has(item.ID));
+    updateSelBar();
+  }
+  async function mergeSelected() {
+    const picked = [...selected.values()];
+    const cats = new Set(picked.map(x => x.Category));
+    if (cats.size > 1) { toast('只能合併同一分類的圖片', 'err'); return; }
+    const named = picked.find(x => x.Group_Count > 1 && x.Group_Title);
+    const name = h('input', { type: 'text', value: named?.Group_Title || '', placeholder: '例：2026 年度簡報' });
+    const btn = h('button.btn.primary', '合併');
+    const s = sheet('合併成一組', h('div.form',
+      h('p.muted', { style: { margin: 0, fontSize: '13px' } }, '圖庫會顯示成一張卡，檔案移到同一個 Drive 子資料夾。之後可在單張圖片「移出這組」。'),
+      h('div.field', h('label', '組合名稱'), name)),
+    [h('button.btn', { on: { click: () => s.close() } }, '取消'), btn]);
+    btn.onclick = async () => {
+      btn.disabled = true;
+      try {
+        // 已是組合的卡片：展開成整組的每一張
+        const ids = [];
+        for (const it of picked) {
+          if (it.Group_Count > 1) ids.push(...(await api('group.items', { id: it.Group_ID })).items.map(x => x.ID));
+          else ids.push(it.ID);
+        }
+        await api('group.merge', { itemIds: [...new Set(ids)], title: name.value.trim() });
+        s.close(); toast('已合併成一組');
+        setSelecting(false); reload();
+      } catch (e) { toast(e.message, 'err'); btn.disabled = false; }
+    };
+  }
 
   function renderCatChips() {
     catChips.replaceChildren(
@@ -95,10 +151,22 @@ export async function renderGallery(view, query, { preset = {}, title } = {}) {
     }
     items.forEach(addItem);
   }
-  const open = item => { store.lastList = items; openViewer(item.ID); };
+  const open = async item => {
+    if (selecting) return toggleSelect(item);
+    if (item.Group_Count > 1) {
+      // 組合：進入後左右滑動瀏覽整組
+      try {
+        const { group, items: members } = await api('group.items', { id: item.Group_ID });
+        store.lastList = members.map(x => ({ ...x, Group_Title: group.Title }));
+        openViewer(members[0]?.ID || item.ID);
+      } catch (e) { toast(e.message, 'err'); }
+      return;
+    }
+    store.lastList = items; openViewer(item.ID);
+  };
   function addItem(it) {
-    if (list) list.appendChild(listRow(it, open));
-    else masonry.add(itemCard(it, { onClick: open }), it);
+    const el = list ? list.appendChild(listRow(it, open)) : masonry.add(itemCard(it, { onClick: open }), it);
+    if (el && selected.has(it.ID)) el.classList.add('sel');
   }
 
   async function load() {
@@ -106,7 +174,7 @@ export async function renderGallery(view, query, { preset = {}, title } = {}) {
     loading = true;
     more.replaceChildren(h('span.spinner'));
     try {
-      const payload = { ...f, offset, limit: CONFIG.PAGE_SIZE };
+      const payload = { ...f, offset, limit: CONFIG.PAGE_SIZE, collapse: true };
       let r;
       if (offset === 0) {
         const c = cached('list', payload);

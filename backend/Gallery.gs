@@ -84,6 +84,7 @@ function list_(p) {
     event: (a, b) => cmp_(b.Event_Date || b.Upload_Date, a.Event_Date || a.Upload_Date),
   };
   rows.sort(sorters[p.sort] || sorters.newest);
+  if (p.collapse && !p.since && p.status !== 'deleted') rows = collapseGroups_(rows);
 
   const total = rows.length;
   const offset = Math.max(0, Number(p.offset) || 0);
@@ -129,6 +130,7 @@ function update_(p) {
       if (CATEGORY_IDS.indexOf(patch.Category) < 0) throw apiError_('BAD_REQUEST', '分類錯誤');
       if (patch.Category !== r.Category && r.Status !== 'deleted') {
         DriveApp.getFileById(r.Original_File_ID).moveTo(DriveApp.getFolderById(folderId_(patch.Category)));
+        if (r.Group_ID) { patch.Group_ID = ''; patch.Group_Order = 0; } // 換分類即移出組合
       }
     }
     if ('Status' in patch && ['active', 'pending_review'].indexOf(patch.Status) < 0) {
@@ -176,7 +178,10 @@ function restore_(p) {
     const r = findRow_('Gallery', 'ID', p.id);
     if (!r) throw apiError_('NOT_FOUND', '找不到此收藏');
     if (r.Status !== 'deleted') return clean_(r);
-    moveIfExists_(r.Original_File_ID, DriveApp.getFolderById(folderId_(r.Category)));
+    const g = r.Group_ID ? findRow_('Groups', 'ID', r.Group_ID) : null;
+    let target;
+    try { target = g ? DriveApp.getFolderById(g.Folder_ID) : null; } catch (e) { target = null; }
+    moveIfExists_(r.Original_File_ID, target || DriveApp.getFolderById(folderId_(r.Category)));
     const patch = { Status: 'active', Deleted_At: '', Updated_At: now_(), Version: r.Version + 1 };
     updateRow_('Gallery', r._row, patch);
     return clean_(Object.assign({}, r, patch));

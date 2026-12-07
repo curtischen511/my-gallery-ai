@@ -209,8 +209,9 @@ select.sel { height: 34px; border-radius: 999px; border: 1px solid var(--line); 
 .viewer-top .icon-btn { color: #eee; }
 .viewer-top .icon-btn:hover { background: rgba(255,255,255,.1); }
 .viewer-top .vt-title { flex: 1; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 6px; }
-.viewer-stage { flex: 1; position: relative; overflow: hidden; touch-action: pan-y; display: grid; place-items: center; }
-.viewer-stage img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; user-select: none; -webkit-user-drag: none; transition: transform .25s; }
+.viewer-stage { flex: 1; position: relative; overflow: hidden; touch-action: none; display: grid; place-items: center; }
+.viewer-stage img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; user-select: none; -webkit-user-select: none; -webkit-user-drag: none; -webkit-touch-callout: none; transform-origin: 0 0; will-change: transform; }
+.viewer-stage.dragging { cursor: grabbing; }
 .viewer-stage .viewer-nav { z-index: 2; }
 .viewer-stage .vload { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); font-size: 12px; background: rgba(0,0,0,.6); padding: 4px 10px; border-radius: 999px; }
 .viewer-stage .doc-ph { text-align: center; }
@@ -243,7 +244,7 @@ select.sel { height: 34px; border-radius: 999px; border: 1px solid var(--line); 
 .q-item .qthumb { width: 52px; height: 52px; border-radius: 8px; object-fit: cover; background: var(--surface-2); flex: none; }
 .q-item .qtext { flex: 1; min-width: 0; }
 .q-item .qtext b { display: block; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.q-item .qtext small { color: var(--text-2); font-size: 12px; }
+.q-item .qtext small { display: block; color: var(--text-2); font-size: 12px; }
 .q-item .qtext small.err { color: var(--danger); }
 .q-item .qtext small.ok { color: #4a8a5e; }
 .progress { height: 4px; background: var(--surface-2); border-radius: 2px; overflow: hidden; margin-top: 5px; }
@@ -289,3 +290,27 @@ select.sel { height: 34px; border-radius: 999px; border: 1px solid var(--line); 
 .rest-photos { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 .rest-photos .card .meta { display: none; }
 .rest-photos .card { border-radius: 8px; box-shadow: none; }
+
+/* 組合 */
+.card .stack { position: absolute; right: 8px; bottom: 8px; padding: 2px 8px; border-radius: 999px; background: rgba(0,0,0,.6); color: #fff; font-size: 12px; font-weight: 600; }
+.card.is-group { box-shadow: var(--shadow), 5px 5px 0 -1px var(--surface-2), 5px 5px 0 0 var(--line); }
+.group-box { margin: 10px 0 4px; padding: 10px 12px; border-radius: 12px; background: var(--accent-soft); font-size: 14px; }
+/* 選取模式 */
+.selecting .card, .selecting .list-row { position: relative; }
+.selecting .card::after, .selecting .list-row::after { content: ''; position: absolute; top: 8px; left: 8px; width: 22px; height: 22px; border-radius: 50%; border: 2px solid #fff; background: rgba(0,0,0,.25); box-shadow: 0 0 0 1px rgba(0,0,0,.2); z-index: 2; }
+.selecting .sel::after { background: var(--accent); content: '✓'; color: var(--bg); font-size: 13px; font-weight: 700; display: grid; place-items: center; }
+.selecting .card.sel { outline: 3px solid var(--accent); outline-offset: -3px; }
+.selbar { position: fixed; left: 12px; right: 12px; bottom: calc(76px + var(--safe-b)); z-index: 30; display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 16px; background: var(--surface); box-shadow: 0 6px 24px rgba(0,0,0,.25); max-width: 640px; margin: 0 auto; }
+.selbar > div:first-child { flex: 1; min-width: 0; }
+.selbar[hidden] { display: none; }
+/* 店家地址查詢 */
+.place-helper { margin-top: 8px; }
+.place-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+.place-results { display: grid; gap: 6px; margin-top: 8px; }
+.place-results:empty { display: none; }
+.place-opt { display: grid; gap: 2px; text-align: left; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); color: var(--text); cursor: pointer; font: inherit; }
+.place-opt span { font-size: 13px; color: var(--text-2); }
+.place-opt small { font-size: 12px; color: var(--text-2); }
+.place-opt:active { background: var(--accent-soft); }
+/* 上傳佇列：無縮圖時的圖示 */
+.qthumb.qph { display: grid; place-items: center; font-size: 22px; background: var(--surface-2); }

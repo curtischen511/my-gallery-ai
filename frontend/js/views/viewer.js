@@ -4,6 +4,7 @@ import { api } from '../api.js';
 import { store, catName, catSchema, ensureCategories, refreshHome } from '../store.js';
 import { thumbUrl, originalBlob } from '../media.js';
 import { runAi, reviewSuggestion } from './ai.js';
+import { cityInput, shopHelper } from '../place.js';
 
 let current = null; // { el, id, item, cleanup }
 
@@ -42,20 +43,7 @@ function build() {
     info);
   stage.append(prevBtn, nextBtn);
 
-  // 觸控滑動
-  let sx = 0, sy = 0, dx = 0, tracking = false;
-  stage.addEventListener('touchstart', e => { sx = e.touches[0].clientX; sy = e.touches[0].clientY; dx = 0; tracking = true; }, { passive: true });
-  stage.addEventListener('touchmove', e => {
-    if (!tracking) return;
-    dx = e.touches[0].clientX - sx;
-    if (Math.abs(e.touches[0].clientY - sy) > Math.abs(dx)) { tracking = false; return; }
-    const img = stage.querySelector('img'); if (img) img.style.transform = `translateX(${dx}px)`;
-  }, { passive: true });
-  stage.addEventListener('touchend', () => {
-    const img = stage.querySelector('img'); if (img) img.style.transform = '';
-    if (tracking && Math.abs(dx) > 60) step(dx < 0 ? 1 : -1);
-    tracking = false;
-  });
+  const zoom = setupZoom(stage);
   const onKey = e => {
     if (document.querySelector('.sheet-backdrop')) return;
     if (e.key === 'ArrowLeft') step(-1);
@@ -66,7 +54,147 @@ function build() {
 
   document.body.style.overflow = 'hidden';
   document.getElementById('overlay-root').appendChild(el);
-  current = { el, stage, info, titleEl, prevBtn, nextBtn, id: null, item: null, cleanup: () => document.removeEventListener('keydown', onKey) };
+  current = { el, stage, info, titleEl, prevBtn, nextBtn, zoom, id: null, item: null, cleanup: () => { document.removeEventListener('keydown', onKey); zoom.destroy(); } };
+}
+
+/**
+ * 縮放：雙指捏合放大縮小、放大後單指拖曳、點兩下放大／還原；
+ * 未放大時左右滑動切換上一張／下一張。電腦可用滑鼠滾輪縮放、拖曳移動、雙擊放大。
+ */
+function setupZoom(stage) {
+  const z = { s: 1, tx: 0, ty: 0 };
+  const MAX = 6;
+  const img = () => stage.querySelector('img');
+  const rel = (x, y) => { const r = stage.getBoundingClientRect(); return { x: x - r.left, y: y - r.top }; };
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+  function apply(anim) {
+    const el = img(); if (!el) return;
+    el.style.transition = anim ? 'transform .25s' : 'none';
+    el.style.transform = z.s === 1 && !z.tx && !z.ty ? '' : `translate(${z.tx}px, ${z.ty}px) scale(${z.s})`;
+  }
+  // 讓圖片不會被拖出畫面（以實際顯示的圖片範圍計算，扣掉 contain 的留白）
+  function clamp() {
+    const el = img(); if (!el) return;
+    const W = stage.clientWidth, H = stage.clientHeight;
+    const nw = el.naturalWidth || W, nh = el.naturalHeight || H;
+    const fit = Math.min(W / nw, H / nh);
+    const fix = (len, disp, off, t) => {
+      const size = disp * z.s;
+      if (size <= len) return (len - size) / 2 - off * z.s;
+      return Math.min(-off * z.s, Math.max(len - (off + disp) * z.s, t));
+    };
+    z.tx = fix(W, nw * fit, (W - nw * fit) / 2, z.tx);
+    z.ty = fix(H, nh * fit, (H - nh * fit) / 2, z.ty);
+  }
+  function zoomAt(px, py, ns) {
+    ns = Math.max(1, Math.min(MAX, ns));
+    z.tx = px - (px - z.tx) * ns / z.s;
+    z.ty = py - (py - z.ty) * ns / z.s;
+    z.s = ns;
+    if (z.s === 1) { z.tx = 0; z.ty = 0; }
+    clamp();
+  }
+  function reset(anim) { z.s = 1; z.tx = 0; z.ty = 0; apply(anim); }
+  function toggleAt(p) { if (z.s > 1) reset(true); else { zoomAt(p.x, p.y, 2.5); apply(true); } }
+
+  // 觸控
+  let mode = null, st = {}, lastTap = 0;
+  stage.addEventListener('touchstart', e => {
+    if (e.target.closest('button')) return;
+    const t = [...e.touches].map(t => rel(t.clientX, t.clientY));
+    if (t.length >= 2) {
+      mode = 'pinch';
+      st = { d: dist(t[0], t[1]) || 1, s: z.s, mx: (t[0].x + t[1].x) / 2, my: (t[0].y + t[1].y) / 2, tx: z.tx, ty: z.ty };
+    } else if (t.length === 1) {
+      mode = z.s > 1 ? 'pan' : 'swipe';
+      st = { x: t[0].x, y: t[0].y, tx: z.tx, ty: z.ty, t: Date.now(), moved: false, dx: 0 };
+    }
+  }, { passive: true });
+  stage.addEventListener('touchmove', e => {
+    if (!mode) return;
+    const t = [...e.touches].map(t => rel(t.clientX, t.clientY));
+    if (mode === 'pinch' && t.length >= 2) {
+      e.preventDefault();
+      const ns = Math.max(0.8, Math.min(MAX, st.s * dist(t[0], t[1]) / st.d));
+      const mx = (t[0].x + t[1].x) / 2, my = (t[0].y + t[1].y) / 2;
+      const k = ns / st.s;
+      z.s = ns;
+      z.tx = mx - (st.mx - st.tx) * k;
+      z.ty = my - (st.my - st.ty) * k;
+      apply(false);
+    } else if (mode === 'pan' && t.length === 1) {
+      e.preventDefault();
+      z.tx = st.tx + (t[0].x - st.x); z.ty = st.ty + (t[0].y - st.y);
+      if (Math.hypot(t[0].x - st.x, t[0].y - st.y) > 8) st.moved = true;
+      clamp(); apply(false);
+    } else if (mode === 'swipe' && t.length === 1) {
+      const dx = t[0].x - st.x, dy = t[0].y - st.y;
+      if (Math.hypot(dx, dy) > 8) st.moved = true;
+      if (Math.abs(dy) > Math.abs(dx) && Math.abs(dy) > 12) { mode = null; reset(true); return; }
+      e.preventDefault();
+      st.dx = dx; z.tx = dx; apply(false);
+    }
+  }, { passive: false });
+  stage.addEventListener('touchend', e => {
+    if (mode === 'pinch') {
+      if (e.touches.length === 1) {
+        // 放開一指：改成拖曳
+        const p = rel(e.touches[0].clientX, e.touches[0].clientY);
+        if (z.s < 1.05) { reset(true); mode = null; return; }
+        clamp(); apply(true);
+        mode = 'pan'; st = { x: p.x, y: p.y, tx: z.tx, ty: z.ty, t: 0, moved: true };
+        return;
+      }
+      if (z.s < 1.05) reset(true); else { clamp(); apply(true); }
+      mode = null; return;
+    }
+    if (mode === 'swipe') {
+      const dx = st.dx;
+      z.tx = 0;
+      if (Math.abs(dx) > 60) { apply(false); step(dx < 0 ? 1 : -1); }
+      else apply(true);
+    }
+    if ((mode === 'swipe' || mode === 'pan') && !st.moved && Date.now() - st.t < 300) {
+      const now = Date.now();
+      if (now - lastTap < 320) { toggleAt({ x: st.x, y: st.y }); lastTap = 0; }
+      else lastTap = now;
+    }
+    if (!e.touches.length) mode = null;
+  });
+
+  // iOS Safari：避免整頁跟著縮放
+  stage.addEventListener('gesturestart', e => e.preventDefault());
+
+  // 滑鼠
+  stage.addEventListener('wheel', e => {
+    if (!img()) return;
+    e.preventDefault();
+    const p = rel(e.clientX, e.clientY);
+    zoomAt(p.x, p.y, z.s * Math.exp(-e.deltaY * 0.0022));
+    apply(false);
+  }, { passive: false });
+  stage.addEventListener('dblclick', e => { if (!e.target.closest('button')) toggleAt(rel(e.clientX, e.clientY)); });
+  let drag = null;
+  stage.addEventListener('mousedown', e => {
+    if (z.s <= 1 || e.button !== 0 || e.target.closest('button')) return;
+    e.preventDefault();
+    drag = { x: e.clientX, y: e.clientY, tx: z.tx, ty: z.ty };
+    stage.classList.add('dragging');
+  });
+  const onMove = e => {
+    if (!drag) return;
+    z.tx = drag.tx + e.clientX - drag.x; z.ty = drag.ty + e.clientY - drag.y;
+    clamp(); apply(false);
+  };
+  const onUp = () => { drag = null; stage.classList.remove('dragging'); };
+  window.addEventListener('mousemove', onMove);
+  window.addEventListener('mouseup', onUp);
+
+  return {
+    reset: () => reset(false), refit: () => { clamp(); apply(false); },
+    destroy: () => { window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp); },
+  };
 }
 
 function close() {
@@ -92,8 +220,10 @@ async function load(id) {
   // 先用縮圖立即顯示，再載入原圖
   const seed = list[i];
   c.stage.querySelectorAll('img,.doc-ph,.vload').forEach(n => n.remove());
-  const img = h('img', { alt: seed?.Title || '' });
+  const img = h('img', { alt: seed?.Title || '', draggable: false });
+  img.addEventListener('load', () => c.zoom.refit());
   c.stage.prepend(img);
+  c.zoom.reset();
   thumbUrl(id).then(u => { if (u && c.id === id && !img.dataset.full) img.src = u; });
   if (seed) renderInfo(seed);
 
@@ -152,6 +282,19 @@ function renderInfo(item) {
   row('備註', item.Notes);
   row('原始檔名', item.Original_File_Name);
 
+  let groupBox = null;
+  if (item.Group_ID) {
+    const members = (store.lastList || []).filter(x => x.Group_ID === item.Group_ID);
+    const k = members.findIndex(x => x.ID === item.ID);
+    const label = members.length > 1 && k >= 0 ? `第 ${k + 1} / ${members.length} 張` : '';
+    groupBox = h('div.group-box',
+      h('div', h('b', '📚 ' + (members[0]?.Group_Title || item.Group_Title || '組合')), label ? h('span.muted', ' · ' + label) : null),
+      h('div.viewer-actions', { style: { margin: '8px 0 0' } },
+        members.length < 2 || k < 0 ? h('button.btn.sm', { on: { click: () => browseGroup(item) } }, '瀏覽整組') : null,
+        h('button.btn.sm', { on: { click: () => renameGroup(item) } }, svg(ICONS.edit), '組合名稱'),
+        h('button.btn.sm', { on: { click: () => ungroup(item) } }, '移出這組')));
+  }
+
   const favBtn = h('button.btn.sm', { on: { click: () => save({ Is_Favorite: !item.Is_Favorite }) } },
     svg(ICONS.heart), item.Is_Favorite ? '取消最愛' : '加入最愛');
   if (item.Is_Favorite) favBtn.querySelector('svg').style.fill = 'currentColor';
@@ -167,8 +310,47 @@ function renderInfo(item) {
       item.AI_Analysis ? h('button.btn.sm', { on: { click: () => reviewSuggestion(item, item.AI_Analysis, applied) } }, '查看 AI 建議') : null,
       h('button.btn.sm', { on: { click: setCover } }, svg(ICONS.cover), '設為封面'),
       h('button.btn.sm.danger', { on: { click: remove } }, svg(ICONS.trash), '刪除')),
+    groupBox,
     h('dl.kv', kv),
   ].filter(Boolean));
+}
+
+async function browseGroup(item) {
+  try {
+    const { group, items } = await api('group.items', { id: item.Group_ID });
+    store.lastList = items.map(x => ({ ...x, Group_Title: group.Title }));
+    load(item.ID);
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function renameGroup(item) {
+  const cur = (store.lastList || []).find(x => x.Group_ID === item.Group_ID && x.Group_Title)?.Group_Title || '';
+  const input = h('input', { type: 'text', value: cur, placeholder: '組合名稱' });
+  const btn = h('button.btn.primary', '儲存');
+  const s = sheet('組合名稱', h('div.form', h('div.field', h('label', '名稱（也會改 Drive 資料夾名稱）'), input)),
+    [h('button.btn', { on: { click: () => s.close() } }, '取消'), btn]);
+  btn.onclick = async () => {
+    btn.disabled = true;
+    try {
+      const g = await api('group.rename', { id: item.Group_ID, title: input.value });
+      (store.lastList || []).forEach(x => { if (x.Group_ID === item.Group_ID) x.Group_Title = g.Title; });
+      s.close(); toast('已更新');
+      if (current?.item) renderInfo(current.item);
+      window.dispatchEvent(new CustomEvent('mg:uploaded'));
+    } catch (e) { toast(e.message, 'err'); btn.disabled = false; }
+  };
+}
+
+async function ungroup(item) {
+  const ok = await confirmDialog('移出這組？', '這張會變回單獨的收藏，檔案搬回分類資料夾。', { okText: '移出' });
+  if (!ok) return;
+  try {
+    await api('group.ungroup', { itemIds: [item.ID] });
+    toast('已移出組合');
+    const updated = await api('get', { id: item.ID });
+    if (current?.id === item.ID) { current.item = updated; renderInfo(updated); }
+    window.dispatchEvent(new CustomEvent('mg:uploaded'));
+  } catch (e) { toast(e.message, 'err'); }
 }
 
 function applied(updated) {
@@ -272,12 +454,14 @@ export function openEditor(item) {
   const title = inp(item.Title);
   const catSel = h('select', store.categories.map(c => h('option', { value: c.id, selected: c.id === category }, c.name)));
   const eventDate = inp(item.Event_Date, 'date');
-  const country = inp(item.Country), city = inp(item.City), loc = inp(item.Location);
+  const country = inp(item.Country), city = cityInput(item.City), loc = inp(item.Location);
   const tags = inp(item.Tags ? item.Tags.split(',').join(', ') : '');
   const desc = h('textarea', { value: item.Description || '' });
   const notes = h('textarea', { value: item.Notes || '' });
   let rating = item.Rating || 0;
   const extraBox = h('div.form');
+  const inputs = {};
+  const wraps = {};
 
   const renderExtra = () => {
     extraBox.replaceChildren(...catSchema(category).map(f => {
@@ -298,8 +482,36 @@ export function openEditor(item) {
       if (f.readonlyAfterSet && extra[f.key]) input.readOnly = true;
       input.addEventListener('input', () => { extra[f.key] = input.value; });
       input.addEventListener('change', () => { extra[f.key] = input.value; });
-      return field(f.label, input, key);
+      inputs[f.key] = input;
+      const w = field(f.label, input, key);
+      wraps[key] = w;
+      // 美食：輸入店名 → 建議已收藏的店／上網查地址，選了自動帶入縣市與地址
+      if (f.key === 'shop_name' && category === 'food') {
+        w.insertBefore(shopHelper(input, {
+          getCity: () => city.value.trim(),
+          onPick: r => {
+            const setX = (k, v) => {
+              if (!v || !inputs[k]) return;
+              inputs[k].value = v; extra[k] = v; confirmField('Extra.' + k);
+            };
+            if (r.name && r.name !== input.value && !input.value.trim()) { input.value = r.name; extra.shop_name = r.name; }
+            confirmField('Extra.shop_name');
+            setX('address', r.address);
+            setX('map_url', r.mapUrl);
+            if (r.city) { city.value = r.city; confirmField('City'); }
+            if (r.country && !country.value) country.value = r.country;
+            if (r.address && !loc.value) loc.value = r.address;
+          },
+        }), w.querySelector('label.hint'));
+      }
+      return w;
     }));
+  };
+  // 使用者親自挑選的值：取消「待確認」
+  const confirmField = key => {
+    fs[key] = '';
+    const w = wraps[key];
+    if (w) { w.classList.remove('unconfirmed'); const c = w.querySelector('label.hint input'); if (c) c.checked = false; }
   };
   catSel.onchange = () => { category = catSel.value; renderExtra(); };
   renderExtra();
@@ -309,7 +521,7 @@ export function openEditor(item) {
     field('標題', title),
     h('div.field-row', field('分類', catSel), field('事件／拍攝日期', eventDate, 'Event_Date')),
     field('喜好星級', starInput(rating, v => { rating = v; })),
-    h('div.field-row', field('國家', country, 'Country'), field('縣市', city, 'City')),
+    h('div.field-row', field('國家', country, 'Country'), (wraps.City = field('縣市', city, 'City'))),
     field('地點／地址', loc, 'Location'),
     extraBox,
     field('標籤（以逗號分隔）', tags),

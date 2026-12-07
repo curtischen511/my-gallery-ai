@@ -132,6 +132,7 @@ function aiAnalyze_(p) {
     if (p.autoApply) Object.assign(patch, autoApplyPatch_(cur, suggestion));
     else if (cur.Status === 'active' && p.markReview) patch.Status = 'pending_review';
     updateRow_('Gallery', cur._row, patch);
+    if (p.autoApply && p.propagate) propagateGroupAi_(cur, suggestion);
   });
   return { suggestion, item: clean_(findRow_('Gallery', 'ID', r.ID)) };
 }

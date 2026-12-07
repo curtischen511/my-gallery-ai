@@ -4,8 +4,8 @@
  */
 const APP = {
   NAME: 'My Gallery AI',
-  VERSION: '1.1.0',
-  SCHEMA_VERSION: 1,
+  VERSION: '1.2.0',
+  SCHEMA_VERSION: 2,
   ROOT_FOLDER: 'My_Gallery_AI',
   DB_NAME: 'My_Gallery_AI_DB',
   TZ: 'Asia/Taipei',
@@ -109,7 +109,10 @@ const SHEETS = {
     'AI_Analysis', 'Description', 'Notes', 'Status',
     'Extra', 'Field_Status', 'Mime_Type', 'Size', 'Width', 'Height', 'File_Hash', 'Upload_ID',
     'Travel_ID', 'AI_Status', 'Created_At', 'Updated_At', 'Version', 'Deleted_At',
+    'Group_ID', 'Group_Order',
   ],
+  // 組合：多張屬於同一份（例如同一份簡報的多頁），檔案放在同一個 Drive 子資料夾
+  Groups: ['ID', 'Title', 'Category', 'Folder_ID', 'Created_At', 'Updated_At'],
   Categories: ['ID', 'Name', 'Folder_ID', 'Cover_Item_ID', 'Sort', 'Field_Schema', 'Item_Count', 'Updated_At'],
   Tags: ['Tag', 'Category', 'Count', 'Created_At', 'Updated_At'],
   Travel: [
@@ -120,13 +123,13 @@ const SHEETS = {
   Settings: ['Key', 'Value', 'Updated_At'],
   Upload_Log: [
     'Upload_ID', 'Item_ID', 'Category', 'File_Name', 'Mime_Type', 'File_Hash', 'Size', 'Status',
-    'File_ID', 'Session_URI', 'Error', 'Device', 'Started_At', 'Finished_At',
+    'File_ID', 'Session_URI', 'Error', 'Device', 'Started_At', 'Finished_At', 'Group_ID',
   ],
 };
 
 /** JSON 型別欄位（讀取時自動解析） */
 const JSON_COLUMNS = ['AI_Analysis', 'Extra', 'Field_Status', 'Field_Schema'];
-const NUMBER_COLUMNS = ['Rating', 'Size', 'Width', 'Height', 'Version', 'Sort', 'Item_Count', 'Count', 'Day_No'];
+const NUMBER_COLUMNS = ['Rating', 'Size', 'Width', 'Height', 'Version', 'Sort', 'Item_Count', 'Count', 'Day_No', 'Group_Order'];
 const BOOL_COLUMNS = ['Is_Favorite'];
 
 /** 使用者可修改的 Gallery 欄位 */

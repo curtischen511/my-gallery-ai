@@ -40,11 +40,13 @@ function uploadBegin_(p, user) {
 
     const itemId = log ? log.Item_ID : newId_('G');
     const name = itemId + '__' + safeName_(p.fileName);
-    const sessionUri = createSession_(name, p.mimeType, size, folderId_(p.category), itemId);
+    const group = p.group && p.group.id ? ensureGroup_(p.group.id, p.group.title, p.category) : null;
+    const parent = group ? group.Folder_ID : folderId_(p.category);
+    const sessionUri = createSession_(name, p.mimeType, size, parent, itemId);
     const rec = {
       Upload_ID: p.uploadId, Item_ID: itemId, Category: p.category, File_Name: p.fileName,
       Mime_Type: p.mimeType, File_Hash: p.hash || '', Size: size, Status: 'started',
-      Session_URI: sessionUri, Error: '', Device: String(p.device || '').slice(0, 120),
+      Session_URI: sessionUri, Error: '', Device: String(p.device || '').slice(0, 120), Group_ID: group ? group.ID : '',
       Started_At: now_(), Finished_At: '',
     };
     if (log) updateRow_('Upload_Log', log._row, rec); else insertRow_('Upload_Log', rec);
@@ -130,6 +132,7 @@ function uploadFinish_(p) {
       Travel_ID: m.travelId || '',
       AI_Status: 'none',
       Created_At: ts, Updated_At: ts, Version: 1, Deleted_At: '',
+      Group_ID: log.Group_ID || '', Group_Order: log.Group_ID ? (Number(p.groupOrder) || 0) : 0,
     };
     insertRow_('Gallery', item);
     updateRow_('Upload_Log', log._row, { Status: 'registered', Finished_At: ts });

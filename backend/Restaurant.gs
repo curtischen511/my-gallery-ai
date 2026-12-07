@@ -8,6 +8,11 @@ function normShop_(s) {
   return String(s || '').replace(/[\s　·•・\-－_]/g, '').replace(/[（(].*?[)）]/g, '').toLowerCase();
 }
 
+/** 「臺北市」「台北市」視為同一縣市 */
+function normCity_(s) {
+  return String(s || '').trim().replace(/臺/g, '台');
+}
+
 function restaurants_(p) {
   p = p || {};
   const rows = activeRows_().filter(r => r.Category === 'food');
@@ -15,13 +20,13 @@ function restaurants_(p) {
   rows.forEach(r => {
     const ex = r.Extra || {};
     const name = String(ex.shop_name || '').trim();
-    const key = name ? normShop_(name) + '|' + (r.City || '') : '__unknown__';
+    const key = name ? normShop_(name) + '|' + normCity_(r.City) : '__unknown__';
     const g = groups[key] || (groups[key] = {
       key, name: name || '未辨識店家', unknown: !name, items: [], cities: {}, types: {}, dishes: {},
       address: '', mapUrl: '', country: '', ratings: [], favorite: false, unconfirmed: false, last: '',
     });
     g.items.push(r);
-    if (r.City) g.cities[r.City] = (g.cities[r.City] || 0) + 1;
+    if (r.City) g.cities[normCity_(r.City)] = (g.cities[normCity_(r.City)] || 0) + 1;
     if (r.Country && !g.country) g.country = r.Country;
     if (ex.food_type) String(ex.food_type).split(/[、,，/]/).map(s => s.trim()).filter(Boolean)
       .forEach(t => { g.types[t] = (g.types[t] || 0) + 1; });
@@ -58,7 +63,7 @@ function restaurants_(p) {
   const facet = (fn) => list.reduce((m, r) => { fn(r).forEach(v => { if (v) m[v] = (m[v] || 0) + 1; }); return m; }, {});
   const facets = { cities: facet(r => [r.city]), types: facet(r => r.types) };
 
-  if (p.city) list = list.filter(r => r.city === p.city);
+  if (p.city) list = list.filter(r => r.city === normCity_(p.city));
   if (p.type) list = list.filter(r => r.types.indexOf(p.type) >= 0);
   if (p.q) {
     const q = String(p.q).toLowerCase();
@@ -95,6 +100,11 @@ function restaurantRename_(p) {
       const extra = Object.assign({}, r.Extra || {}, { shop_name: name });
       const fs = Object.assign({}, r.Field_Status || {});
       delete fs['Extra.shop_name'];
+      if (p.address !== undefined) {
+        extra.address = String(p.address).trim().slice(0, 300);
+        delete fs['Extra.address'];
+        if (p.mapUrl) extra.map_url = String(p.mapUrl).slice(0, 500);
+      }
       const patch = { Extra: extra, Field_Status: fs, Updated_At: ts, Version: r.Version + 1 };
       if (p.city !== undefined) { patch.City = String(p.city).trim(); delete fs.City; }
       const still = Object.keys(fs).some(k => fs[k] === 'unconfirmed');
