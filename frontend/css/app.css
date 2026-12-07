@@ -375,3 +375,7 @@ select.sel { height: 34px; border-radius: 999px; border: 1px solid var(--line); 
   background: var(--surface); font-size: 14px; }
 .confirm-list dt { color: var(--text-2); }
 .confirm-list dd { margin: 0; word-break: break-word; }
+
+/* 測試版標記 */
+.is-beta #pageTitle::after { content: '測試版'; margin-left: 8px; padding: 2px 8px; border-radius: 999px; font-size: 11px;
+  font-weight: 700; vertical-align: middle; background: #d9822b; color: #fff; }

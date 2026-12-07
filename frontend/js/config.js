@@ -1,7 +1,7 @@
 // 前端設定（皆非機密）
 
 // 前端版本：與 sw.js 的 VERSION 一起改（設定頁會顯示，用來確認手機已更新）
-export const APP_VERSION = '2.0.0-b1';
+export const APP_VERSION = '2.0.0-b2';
 
 // 測試版（GitHub Pages 的 /beta/ 子路徑）：使用獨立的本機資料庫與後端部署，不影響正式版的本機資料與上傳佇列
 // 本機開發（localhost）也視為測試版，使用測試用後端
