@@ -37,6 +37,7 @@ const ROUTES = {
   'restaurants': p => restaurants_(p),
   'restaurant.items': p => restaurantItems_(p),
   'restaurant.rename': p => restaurantRename_(p),
+  'restaurant.setCover': p => restaurantSetCover_(p),
   'group.items': p => groupItems_(p),
   'group.merge': p => groupMerge_(p),
   'group.ungroup': p => groupUngroup_(p),

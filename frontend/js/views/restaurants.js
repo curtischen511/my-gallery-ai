@@ -5,7 +5,7 @@ import * as data from '../data.js';
 import { store } from '../store.js';
 import { thumbUrl } from '../media.js';
 import { openViewer } from './viewer.js';
-import { cityInput, shopHelper, areaInput } from '../place.js';
+import { cityInput, shopHelper, areaInput, setRestaurantCover } from '../place.js';
 
 export async function renderRestaurants(view, query, ctx = {}) {
   const f = { city: query.get('city') || '', area: '', type: query.get('type') || '', q: '', sort: 'recent' };
@@ -135,14 +135,35 @@ async function openRestaurant(r) {
     r.address ? [h('dt', '地址'), h('dd', r.address)] : null,
     r.avgRating ? [h('dt', '平均評分'), h('dd', '★ ' + r.avgRating)] : null,
     [h('dt', '最近'), h('dd', r.lastDate || '—')]);
+  // 更換封面：按下後點一張照片即設為這家店小卡的封面
+  let picking = false;
+  const photosHead = h('h4', { style: { margin: '14px 0 8px' } });
+  const coverBtn = h('button.btn.sm', { on: { click: () => { picking = !picking; renderPhotos(); } } }, svg(ICONS.cover), '更換封面');
   const actions = h('div.viewer-actions',
     !r.unknown ? h('a.btn.sm', { href: r.mapUrl || `https://www.google.com/maps/search/?api=1&query=${mapQ}`, target: '_blank', rel: 'noopener' }, '📍 地圖') : null,
-    h('button.btn.sm', { on: { click: () => rename(r, s) } }, svg(ICONS.edit), r.unknown ? '設定店名' : '修改店名／地址'));
+    h('button.btn.sm', { on: { click: () => rename(r, s) } }, svg(ICONS.edit), r.unknown ? '設定店名' : '修改店名／地址'),
+    !r.unknown && r.count > 1 ? coverBtn : null);
   const s = sheet(r.name, h('div', r.unconfirmed ? h('p.badge.warn', { style: { display: 'block', padding: '6px 10px' } }, 'AI 辨識的店名或縣市尚未確認，可按「修改店名」確認') : null,
-    info, actions, h('h4', { style: { margin: '14px 0 8px' } }, `照片（${r.count}）`), photos),
+    info, actions, photosHead, photos),
     [h('button.btn', { on: { click: () => s.close() } }, '關閉')]);
   const items = data.restaurantItems(r.itemIds);
-  photos.replaceChildren(...items.map(it => itemCard(it, { square: true, onClick: item => { s.close(); store.lastList = items; openViewer(item.ID); } })));
+  const renderPhotos = () => {
+    photosHead.replaceChildren(picking ? h('span', { style: { color: 'var(--accent)' } }, '👆 點一張照片設為封面') : `照片（${r.count}）`);
+    coverBtn.lastChild.textContent = picking ? '取消' : '更換封面';
+    photos.classList.toggle('picking', picking);
+    photos.replaceChildren(...items.map(it => {
+      const card = itemCard(it, { square: true, onClick: async item => {
+        if (!picking) { s.close(); store.lastList = items; openViewer(item.ID); return; }
+        try {
+          await setRestaurantCover(item.ID, r);
+          r.coverItemId = item.ID; picking = false; renderPhotos();
+        } catch (e) { toast(e.message, 'err'); }
+      } });
+      if (r.count > 1 && it.ID === r.coverItemId) card.querySelector('.thumb').appendChild(h('span.cover-tag', '封面'));
+      return card;
+    }));
+  };
+  renderPhotos();
 }
 
 function rename(r, parent) {

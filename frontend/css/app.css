@@ -379,3 +379,8 @@ select.sel { height: 34px; border-radius: 999px; border: 1px solid var(--line); 
 /* 測試版標記 */
 .is-beta #pageTitle::after { content: '測試版'; margin-left: 8px; padding: 2px 8px; border-radius: 999px; font-size: 11px;
   font-weight: 700; vertical-align: middle; background: #d9822b; color: #fff; }
+
+/* 餐廳封面 */
+.cover-tag { position: absolute; left: 6px; bottom: 6px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700;
+  background: var(--accent); color: var(--bg); }
+.rest-photos.picking .card { outline: 2px dashed var(--accent); outline-offset: -2px; }

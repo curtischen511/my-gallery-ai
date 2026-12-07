@@ -191,6 +191,7 @@ window.addEventListener('mg:api-write', e => {
   else if (action === 'upload.finish' || action === 'ai.analyze') upsertLocal(data && data.item);
   else if (action === 'delete') removeLocal([payload.id]);
   else if (action === 'items.delete') removeLocal(payload.itemIds || []);
+  else if (action === 'restaurant.setCover') (data?.items || []).forEach(upsertLocal);
   else touched = false;
   if (touched) emitData();
   syncSoon();
@@ -385,7 +386,9 @@ export function restaurants(p = {}) {
   const top = obj => Object.keys(obj).sort((a, b) => obj[b] - obj[a]);
   let list = Object.values(map).map(g => {
     const byRating = g.items.slice().sort((a, b) => (b.Rating - a.Rating) || cmp(b.Upload_Date, a.Upload_Date));
-    const cover = byRating.find(r => r.Thumbnail_File_ID) || byRating[0];
+    // 使用者指定的封面（Extra.rest_cover）優先，否則用評分最高的（與後端相同）
+    const cover = g.items.find(r => r.Extra && r.Extra.rest_cover && r.Thumbnail_File_ID)
+      || byRating.find(r => r.Thumbnail_File_ID) || byRating[0];
     return {
       key: g.key, name: g.name, unknown: g.unknown,
       city: top(g.cities)[0] || '', area: top(g.areas)[0] || '', country: g.country,

@@ -5,7 +5,7 @@ import * as data from '../data.js';
 import { store, catName, catSchema, ensureCategories, categoriesNow, refreshHome } from '../store.js';
 import { thumbUrl, originalBlob, previewBlob } from '../media.js';
 import { runAi, reviewSuggestion, aiNameBtn } from './ai.js';
-import { cityInput, shopHelper, areaFromAddress, rememberCity } from '../place.js';
+import { cityInput, shopHelper, areaFromAddress, rememberCity, restaurantOf, setRestaurantCover } from '../place.js';
 
 let current = null; // { el, id, item, cleanup }
 
@@ -354,6 +354,13 @@ function renderInfo(item) {
         h('button.btn.sm', { on: { click: () => ungroup(item) } }, '移出這組')));
   }
 
+  // 美食：設為這家店小卡的封面
+  const rest = item.Category === 'food' ? restaurantOf(item.ID) : null;
+  const restBtn = rest && rest.count > 1 && rest.coverItemId !== item.ID
+    ? h('button.btn.sm', { on: { click: async () => {
+      try { await setRestaurantCover(item.ID, rest); restBtn.remove(); } catch (e) { toast(e.message, 'err'); }
+    } } }, svg(ICONS.cover), `設為「${rest.name}」封面`)
+    : null;
   const favBtn = h('button.btn.sm', { on: { click: () => save({ Is_Favorite: !item.Is_Favorite }) } },
     svg(ICONS.heart), item.Is_Favorite ? '取消最愛' : '加入最愛');
   if (item.Is_Favorite) favBtn.querySelector('svg').style.fill = 'currentColor';
@@ -367,7 +374,8 @@ function renderInfo(item) {
       h('button.btn.sm', { on: { click: () => openEditor(item) } }, svg(ICONS.edit), '編輯'),
       h('button.btn.sm', { on: { click: () => runAi(item, applied) } }, '✨ AI 分析'),
       item.AI_Analysis ? h('button.btn.sm', { on: { click: () => reviewSuggestion(item, item.AI_Analysis, applied) } }, '查看 AI 建議') : null,
-      h('button.btn.sm', { on: { click: setCover } }, svg(ICONS.cover), '設為封面'),
+      restBtn,
+      h('button.btn.sm', { on: { click: setCover } }, svg(ICONS.cover), `設為「${catName(item.Category)}」封面`),
       h('button.btn.sm.danger', { on: { click: remove } }, svg(ICONS.trash), '刪除')),
     groupBox,
     h('dl.kv', kv),

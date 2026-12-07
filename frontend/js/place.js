@@ -181,3 +181,15 @@ export function shopHelper(nameInput, { getCity, onPick }) {
 
   return h('div.place-helper', h('div.place-btns', btn, mapLink), results);
 }
+
+/* ---------- 餐廳封面 ---------- */
+/** 找出這張美食照片所屬的餐廳（本機計算） */
+export function restaurantOf(itemId) {
+  try { return data.restaurants({}).restaurants.find(r => !r.unknown && r.itemIds.includes(itemId)) || null; }
+  catch { return null; }
+}
+/** 把 itemId 設為餐廳小卡的封面（同一家店其他照片自動取消） */
+export async function setRestaurantCover(itemId, r) {
+  await api('restaurant.setCover', { itemId, itemIds: r.itemIds }, { retries: 0 });
+  toast(`已設為「${r.name}」的封面`);
+}
