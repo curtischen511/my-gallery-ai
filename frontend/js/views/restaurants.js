@@ -39,9 +39,11 @@ export async function renderRestaurants(view, query, ctx = {}) {
 
   let shownSig = '';
   function render(d) {
-    const sig = JSON.stringify(d);
-    if (sig === shownSig) return; // 資料沒變：不重畫
+    const sig = JSON.stringify([d, f]); // 篩選條件也要比對，否則標籤的選取狀態不會更新
+    if (sig === shownSig) return; // 資料與條件都沒變：不重畫
     shownSig = sig;
+    // 換縣市後，原本選的類型在這裡沒有：自動取消，重新計算
+    if (f.type && !d.facets.types[f.type]) { f.type = ''; shownSig = ''; return load(); }
     chipRow(cityChips, '全部縣市', d.facets.cities, 'city', () => { f.area = ''; });
     // 選了縣市才出現該縣市已建立的區域（例：桃園市 → 青埔、八德）
     const areas = f.city ? (d.facets.areas || {})[f.city] : null;
@@ -50,8 +52,14 @@ export async function renderRestaurants(view, query, ctx = {}) {
     chipRow(typeChips, '全部類型', d.facets.types, 'type');
     const known = d.restaurants.filter(r => !r.unknown).length;
     countEl.textContent = `${known} 間餐廳 · ${d.totalFood} 張美食照片`;
+    const filtered = f.city || f.area || f.type || f.q;
     grid.replaceChildren(...(d.restaurants.length ? d.restaurants.map(restCard)
-      : [h('div.empty', svg(ICONS.image), h('div', '還沒有美食收藏。上傳美食照片後，AI 會自動整理成餐廳小卡。'))]));
+      : filtered
+        ? [h('div.empty', svg(ICONS.image), h('div', '沒有符合條件的餐廳'),
+          h('div', { style: { marginTop: '12px' } }, h('button.btn', { on: { click: () => {
+            Object.assign(f, { city: '', area: '', type: '', q: '' }); search.value = ''; load();
+          } } }, '清除篩選')))]
+        : [h('div.empty', svg(ICONS.image), h('div', '還沒有美食收藏。上傳美食照片後，AI 會自動整理成餐廳小卡。'))]));
     renderAiBox(d);
   }
 

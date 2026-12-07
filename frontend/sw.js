@@ -3,7 +3,7 @@
 // API 與 Google 登入不經快取；縮圖由 IndexedDB 負責。
 // 正式版與 /beta/ 測試版在同一網域：快取名稱加上各自的前綴，啟用新版時只清除自己的舊快取
 const PREFIX = /\/beta\/$/.test(new URL(self.registration.scope).pathname) ? 'mgb-' : 'mg-';
-const VERSION = PREFIX + 'v2.0.0-a2';
+const VERSION = PREFIX + 'v2.0.0-a3'; // 與 js/config.js 的 APP_VERSION 一起改
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/api.js', 'js/auth.js', 'js/config.js', 'js/idb.js', 'js/media.js', 'js/store.js',
@@ -13,10 +13,13 @@ const SHELL = [
 ];
 
 self.addEventListener('install', e => {
-  // cache: 'reload' 略過瀏覽器 HTTP 快取，確保拿到這一版的檔案
-  e.waitUntil(caches.open(VERSION)
-    .then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' }))))
-    .then(() => self.skipWaiting()));
+  // 每個檔案都加上版本參數下載：略過瀏覽器與 GitHub CDN 的快取（部署後幾分鐘內 CDN 可能仍給舊檔），
+  // 確保同一版本的檔案一起更新、不會新舊混用。存入快取時用原本的路徑。
+  e.waitUntil(caches.open(VERSION).then(c => Promise.all(SHELL.map(async u => {
+    const res = await fetch(new Request(u + (u.includes('?') ? '&' : '?') + 'v=' + VERSION, { cache: 'reload' }));
+    if (!res.ok) throw new Error('下載失敗 ' + u + ' ' + res.status);
+    await c.put(new URL(u, self.location).href, res);
+  }))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {

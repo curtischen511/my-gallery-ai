@@ -154,14 +154,22 @@ updateNet();
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
   const hadController = !!navigator.serviceWorker.controller;
-  navigator.serviceWorker.register('sw.js').catch(err => console.warn('SW 註冊失敗', err));
-  // 新版本已下載完成：剛開 App 時自動重新整理，否則提示
+  const regP = navigator.serviceWorker.register('sw.js').catch(err => { console.warn('SW 註冊失敗', err); return null; });
+  // 每次回到 App 都檢查有沒有新版（PWA 很少完全關閉，否則可能一直停在舊版）
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') regP.then(r => r?.update()).catch(() => {});
+  });
+  // 新版本已下載完成：剛開 App 時自動重新整理；使用中則顯示「立即更新」，由使用者決定時機
   let reloading = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (!hadController || reloading) return;
     const busy = document.querySelector('.sheet-backdrop') || /^#\/(upload|item)/.test(location.hash);
-    if (performance.now() < 15000 && !busy) { reloading = true; location.reload(); }
-    else toast('新版本已就緒，下次開啟 App 會自動更新');
+    if (performance.now() < 15000 && !busy) { reloading = true; location.reload(); return; }
+    if (document.getElementById('updateBar')) return;
+    const bar = h('div.update-bar#updateBar', h('span', '有新版本'),
+      h('button.btn.sm.primary', { on: { click: () => { reloading = true; location.reload(); } } }, '立即更新'),
+      h('button.link', { 'aria-label': '稍後', on: { click: () => bar.remove() } }, '稍後'));
+    document.body.appendChild(bar);
   });
 }
 if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});

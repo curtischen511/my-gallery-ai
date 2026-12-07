@@ -4,6 +4,7 @@ import { logout } from '../auth.js';
 import { idb } from '../idb.js';
 import { store } from '../store.js';
 import { clearLocal } from '../data.js';
+import { APP_VERSION, IS_BETA } from '../config.js';
 
 export async function renderSettings(view, ctx = {}) {
   const s = getSession();
@@ -42,9 +43,9 @@ export async function renderSettings(view, ctx = {}) {
       aiRow(st),
       row('Google Drive 資料夾', 'My_Gallery_AI', h('a.btn.sm', { href: st.driveFolderUrl, target: '_blank', rel: 'noopener' }, svg(ICONS.drive), '開啟')),
       row('資料庫（Google Sheets）', 'My_Gallery_AI_DB', h('a.btn.sm', { href: st.dbUrl, target: '_blank', rel: 'noopener' }, '開啟')),
-      row('版本', `後端 ${st.version}`, null));
+      row('版本', `App ${APP_VERSION}${IS_BETA ? '（測試版）' : ''}・後端 ${st.version}`, null));
   } catch (e) {
-    info.replaceChildren(row('無法載入', e.message, null));
+    info.replaceChildren(row('無法載入', e.message, null), row('版本', `App ${APP_VERSION}${IS_BETA ? '（測試版）' : ''}`, null));
   }
 }
 

@@ -404,10 +404,12 @@ export function restaurants(p = {}) {
     const m = areas[r.city] || (areas[r.city] = {});
     m[r.area] = (m[r.area] || 0) + 1;
   });
-  const facets = { cities: facet(r => [r.city]), types: facet(r => r.types), areas };
+  const cities = facet(r => [r.city]);
 
   if (p.city) list = list.filter(r => r.city === normCity(p.city));
   if (p.area) list = list.filter(r => r.area === p.area);
+  // 餐點類型只列出所選縣市／區域內有的（避免選到「桃園市＋只在台北的類型」而變成 0 間）
+  const facets = { cities, types: facet(r => r.types), areas };
   if (p.type) list = list.filter(r => r.types.includes(p.type));
   if (p.q) {
     const q = String(p.q).toLowerCase();
