@@ -4,8 +4,8 @@
  */
 const APP = {
   NAME: 'My Gallery AI',
-  VERSION: '1.3.0',
-  SCHEMA_VERSION: 4,
+  VERSION: '1.3.1',
+  SCHEMA_VERSION: 5,
   ROOT_FOLDER: 'My_Gallery_AI',
   DB_NAME: 'My_Gallery_AI_DB',
   TZ: 'Asia/Taipei',
@@ -37,6 +37,7 @@ const CATEGORIES = [
       { key: 'food_name', label: '食物名稱', type: 'text' },
       { key: 'food_type', label: '食物類別', type: 'text' },
       { key: 'address', label: '地址', type: 'text' },
+      { key: 'area', label: '區域（例：青埔、八德）', type: 'text' },
       { key: 'map_url', label: '地圖位置', type: 'url' },
       { key: 'price', label: '價格', type: 'number' },
       { key: 'review', label: '個人評價', type: 'textarea' },

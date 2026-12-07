@@ -2,7 +2,7 @@ import { h, svg, ICONS, CAT_EMOJI, toast, starInput, confirmDialog } from '../ui
 import { ACCEPT } from '../config.js';
 import { store, ensureCategories } from '../store.js';
 import { enqueue, onQueueChange, retry, remove, clearDone, clearUnfinished, replaceFile, thumbBlob } from '../uploader.js';
-import { cityInput, shopHelper } from '../place.js';
+import { cityInput, shopHelper, areaInput } from '../place.js';
 import { openViewer } from './viewer.js';
 
 const LAST_CAT = 'mg_last_cat';
@@ -30,6 +30,7 @@ export async function renderUpload(view, query) {
     if (category === 'food') {
       if (shopIn.value.trim()) extra.shop_name = shopIn.value.trim();
       if (addrIn.value.trim()) extra.address = addrIn.value.trim();
+      if (areaIn.value.trim()) extra.area = areaIn.value.trim();
       if (mapUrl) extra.map_url = mapUrl;
     }
     await enqueue([...files], category, {
@@ -49,6 +50,7 @@ export async function renderUpload(view, query) {
   let mapUrl = '';
   const shopIn = h('input', { type: 'text', placeholder: '輸入店名，會出現建議' });
   const addrIn = h('input', { type: 'text', placeholder: '可按「查地址」自動帶入' });
+  const areaIn = areaInput('', () => cityIn.value.trim());
   addrIn.addEventListener('input', () => { mapUrl = ''; });
   const shopTools = shopHelper(shopIn, {
     getCity: () => cityIn.value.trim(),
@@ -56,6 +58,7 @@ export async function renderUpload(view, query) {
       if (r.city) cityIn.value = r.city;
       if (r.country && !countryIn.value) countryIn.value = r.country;
       if (r.address) addrIn.value = r.address;
+      if (r.area && !areaIn.value) areaIn.value = r.area;
       mapUrl = r.mapUrl || '';
     },
   });
@@ -74,6 +77,7 @@ export async function renderUpload(view, query) {
   const foodBox = h('div.form', { style: { marginTop: '14px' } },
     h('div.field', h('label', '店家名稱'), shopIn, shopTools),
     h('div.field-row', h('div.field', h('label', '縣市'), cityIn), h('div.field', h('label', '國家'), countryIn)),
+    h('div.field', h('label', '區域'), areaIn),
     h('div.field', h('label', '地址'), addrIn),
     h('div.muted', { style: { fontSize: '12px' } }, '選填。同一次上傳的照片都會套用；沒填的話可以讓 AI 從照片辨識。'));
   const cityRow = h('div.field-row');

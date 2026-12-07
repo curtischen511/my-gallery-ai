@@ -29,7 +29,9 @@
 }
 
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; }
+html, body { margin: 0; height: 100%; overflow: hidden; }
+/* 整頁不捲動，只有內容區捲動：底部導覽列與頂部標題永遠固定（iPhone 回彈時也不會跟著跑） */
+#app { position: fixed; inset: 0; display: flex; flex-direction: column; }
 body {
   background: var(--bg); color: var(--text); font-family: var(--font); font-size: 15px; line-height: 1.5;
   -webkit-font-smoothing: antialiased; -webkit-tap-highlight-color: transparent; overscroll-behavior-y: contain;
@@ -48,7 +50,9 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .brand { font-size: 20px; font-weight: 700; letter-spacing: -.01em; margin: 0; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sync-dot { width: 8px; height: 8px; border-radius: 50%; background: #5a9a6e; }
 .sync-dot.offline { background: var(--danger); }
-.view { padding: 4px 16px calc(var(--tabbar-h) + var(--safe-b) + 24px); max-width: 1440px; margin: 0 auto; outline: none; }
+.topbar { flex: none; }
+.view { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-y: contain;
+  padding: 4px max(16px, calc((100% - 1408px) / 2)) calc(var(--tabbar-h) + var(--safe-b) + 24px); outline: none; }
 
 .tabbar {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; display: flex; justify-content: space-around;
@@ -317,3 +321,12 @@ select.sel { height: 34px; border-radius: 999px; border: 1px solid var(--line); 
 .place-opt:active { background: var(--accent-soft); }
 /* 上傳佇列：無縮圖時的圖示 */
 .qthumb.qph { display: grid; place-items: center; font-size: 22px; background: var(--surface-2); }
+
+/* 圖庫整齊方格 */
+.ugrid { display: grid; gap: 10px; }
+.ugrid .card .title { font-size: 13px; }
+.ugrid.dense { gap: 3px; }
+.ugrid.dense .card { border-radius: 6px; box-shadow: none; }
+.ugrid.dense .card .meta { display: none; }
+.ugrid.dense .card .stack { right: 4px; bottom: 4px; font-size: 11px; padding: 1px 6px; }
+.ugrid.dense .card.is-group { box-shadow: none; }

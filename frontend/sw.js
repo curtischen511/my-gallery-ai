@@ -1,7 +1,7 @@
 // Service Worker：App Shell 快取優先（開 App 立即顯示，不必每次重新下載程式）。
 // ⚠️ 每次修改前端都要改 VERSION，手機才會更新到新版。
 // API 與 Google 登入不經快取；縮圖由 IndexedDB 負責。
-const VERSION = 'mg-v1.6.0';
+const VERSION = 'mg-v1.7.0';
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/api.js', 'js/auth.js', 'js/config.js', 'js/idb.js', 'js/media.js', 'js/store.js',

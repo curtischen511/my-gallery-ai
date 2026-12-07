@@ -51,7 +51,7 @@ async function renderBase(name, query) {
   currentBase = name + '?' + query.toString();
   tabbar.hidden = false;
   view.replaceChildren();
-  window.scrollTo(0, 0);
+  view.scrollTop = 0;
   titleEl.textContent = ROUTES[name].title;
   const tab = ROUTES[name].tab || name;
   tabbar.querySelectorAll('a').forEach(a => a.classList.toggle('active', a.dataset.tab === tab));

@@ -124,7 +124,7 @@ function uploadFinish_(p) {
       Original_File_Name: log.File_Name,
       Upload_Date: ts,
       Event_Date: normDate_(m.eventDate),
-      Country: m.country || '', City: m.city || '', Location: m.location || '',
+      Country: m.country || '', City: normCity_(m.city), Location: m.location || '',
       Tags: normTags_(m.tags),
       Rating: clampRating_(m.rating),
       Is_Favorite: !!m.favorite,

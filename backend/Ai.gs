@@ -160,7 +160,7 @@ function aiMedia_(r) {
 }
 
 const AI_HINTS = {
-  food: '這是美食照片。辨識店家名稱（看招牌、菜單、收據、包裝）、食物名稱、食物類別（如拉麵、甜點、咖啡）、價格（看菜單或收據）。',
+  food: '這是美食照片。辨識店家名稱（看招牌、菜單、收據、包裝）、食物名稱、食物類別（如拉麵、甜點、咖啡）、價格（看菜單或收據）。area（區域，如青埔、八德）只有圖中地址或招牌明確寫出時才填。',
   quote: '這是名言金句圖片。請完整 OCR 圖中文字到 ocr_raw（逐字保留原文，含換行），再於 text_corrected 給出修正錯字後的版本，擷取 headline（標題）、key_sentence（最關鍵的一句）、meaning（含義說明，2-3 句），辨識 author 與 source；圖中未寫明作者或出處時必須為 null，不可憑印象猜測。',
   photo: '這是美圖收藏。描述 subject（主體）、scene（場景）、colors（主要色彩）、style（攝影或藝術風格），photo_tags 從以下選擇適用者：自然、風景、建築、人物、動物、攝影、藝術、設計。',
   ppt: '這是簡報（或簡報截圖）。辨識 deck_name、topic、purpose（用途）、design_style、palette（配色）、layout_features（版面特色）、reference_value（參考價值）。',

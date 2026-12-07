@@ -135,7 +135,7 @@ const io = 'IntersectionObserver' in window ? new IntersectionObserver(entries =
     io.unobserve(en.target);
     loadThumb(en.target);
   });
-}, { rootMargin: '400px' }) : null;
+}, { root: document.getElementById('view'), rootMargin: '400px' }) : null;
 
 function loadThumb(img) {
   thumbUrl(img.dataset.id).then(url => {

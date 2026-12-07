@@ -4,14 +4,15 @@ import { api, cached } from '../api.js';
 import { store } from '../store.js';
 import { thumbUrl } from '../media.js';
 import { openViewer } from './viewer.js';
-import { cityInput, shopHelper } from '../place.js';
+import { cityInput, shopHelper, areaInput } from '../place.js';
 
 export async function renderRestaurants(view, query) {
-  const f = { city: query.get('city') || '', type: query.get('type') || '', q: '', sort: 'recent' };
+  const f = { city: query.get('city') || '', area: '', type: query.get('type') || '', q: '', sort: 'recent' };
   const search = h('input', { type: 'search', placeholder: '搜尋店名、餐點、地址', enterKeyHint: 'search' });
   search.addEventListener('keydown', e => { if (e.key === 'Enter') { f.q = search.value.trim(); load(); } });
   search.addEventListener('search', () => { if (!search.value) { f.q = ''; load(); } });
   const cityChips = h('div.chips');
+  const areaChips = h('div.chips.area-chips', { style: { marginTop: '8px' } });
   const typeChips = h('div.chips', { style: { marginTop: '8px' } });
   const countEl = h('span.count');
   const sortSel = h('select.sel', { 'aria-label': '排序', on: { change: () => { f.sort = sortSel.value; load(); } } },
@@ -22,16 +23,16 @@ export async function renderRestaurants(view, query) {
   view.append(
     h('form.searchbar', { on: { submit: e => { e.preventDefault(); f.q = search.value.trim(); load(); } } }, svg(ICONS.search), search),
     aiBox,
-    h('div', { style: { marginTop: '12px' } }, cityChips), typeChips,
+    h('div', { style: { marginTop: '12px' } }, cityChips), areaChips, typeChips,
     h('div.toolbar', countEl, h('a.chip', { href: '#/gallery?cat=food' }, svg(ICONS.image), '全部美食照片'), sortSel),
     grid);
 
-  const chipRow = (el, label, facet, key) => {
+  const chipRow = (el, label, facet, key, onPick) => {
     const keys = Object.keys(facet || {}).sort((a, b) => facet[b] - facet[a]);
     el.replaceChildren(
-      h('button.chip', { className: 'chip' + (!f[key] ? ' on' : ''), on: { click: () => { f[key] = ''; load(); } } }, label),
+      h('button.chip', { className: 'chip' + (!f[key] ? ' on' : ''), on: { click: () => { f[key] = ''; onPick?.(); load(); } } }, label),
       ...keys.map(k => h('button.chip', { className: 'chip' + (f[key] === k ? ' on' : ''),
-        on: { click: () => { f[key] = f[key] === k ? '' : k; load(); } } }, `${k} ${facet[k]}`)));
+        on: { click: () => { f[key] = f[key] === k ? '' : k; onPick?.(); load(); } } }, `${k} ${facet[k]}`)));
     el.hidden = !keys.length;
   };
 
@@ -40,7 +41,11 @@ export async function renderRestaurants(view, query) {
     const sig = JSON.stringify(d);
     if (sig === shownSig) return; // 資料沒變：不重畫
     shownSig = sig;
-    chipRow(cityChips, '全部縣市', d.facets.cities, 'city');
+    chipRow(cityChips, '全部縣市', d.facets.cities, 'city', () => { f.area = ''; });
+    // 選了縣市才出現該縣市已建立的區域（例：桃園市 → 青埔、八德）
+    const areas = f.city ? (d.facets.areas || {})[f.city] : null;
+    if (areas && Object.keys(areas).length) chipRow(areaChips, '全部區域', areas, 'area');
+    else { areaChips.hidden = true; areaChips.replaceChildren(); }
     chipRow(typeChips, '全部類型', d.facets.types, 'type');
     const known = d.restaurants.filter(r => !r.unknown).length;
     countEl.textContent = `${known} 間餐廳 · ${d.totalFood} 張美食照片`;
@@ -83,7 +88,7 @@ export async function renderRestaurants(view, query) {
   }
 
   function load() {
-    const c = cached('restaurants', { city: f.city, type: f.type, q: f.q, sort: f.sort }, d => { if (view.isConnected) render(d); });
+    const c = cached('restaurants', { city: f.city, area: f.area, type: f.type, q: f.q, sort: f.sort }, d => { if (view.isConnected) render(d); });
     if (c.old) render(c.old);
     else grid.replaceChildren(h('div.load-more', h('span.spinner')));
     c.fresh.catch(e => toast(e.message, 'err'));
@@ -100,7 +105,7 @@ function restCard(r) {
     thumb,
     h('div.rest-body',
       h('div.rest-name', r.name, r.unconfirmed ? h('span.badge.warn', '待確認') : null),
-      h('div.rest-sub', [r.city, r.types.slice(0, 3).join('・')].filter(Boolean).join(' · ') || '—'),
+      h('div.rest-sub', [[r.city, r.area].filter(Boolean).join(' '), r.types.slice(0, 3).join('・')].filter(Boolean).join(' · ') || '—'),
       h('div.rest-meta',
         r.avgRating ? h('span.rest-star', '★ ' + r.avgRating) : h('span.muted', '未評分'),
         h('span.muted', `${r.count} 張`),
@@ -111,7 +116,7 @@ async function openRestaurant(r) {
   const photos = h('div.rest-photos', h('span.spinner'));
   const mapQ = encodeURIComponent([r.name, r.city, r.address].filter(Boolean).join(' '));
   const info = h('dl.kv',
-    r.city ? [h('dt', '縣市'), h('dd', [r.country, r.city].filter(Boolean).join(' '))] : null,
+    r.city ? [h('dt', '縣市'), h('dd', [r.country, r.city, r.area].filter(Boolean).join(' '))] : null,
     r.types.length ? [h('dt', '餐點類型'), h('dd', r.types.join('、'))] : null,
     r.dishes.length ? [h('dt', '吃過'), h('dd', r.dishes.join('、'))] : null,
     r.address ? [h('dt', '地址'), h('dd', r.address)] : null,
@@ -135,21 +140,25 @@ function rename(r, parent) {
   const addr = h('input', { type: 'text', value: r.address || '', placeholder: '可按「查地址」自動帶入' });
   let mapUrl = '';
   addr.addEventListener('input', () => { mapUrl = ''; });
+  const area = areaInput(r.area, () => city.value.trim());
   const helper = shopHelper(name, {
     getCity: () => city.value.trim(),
-    onPick: p => { if (p.city) city.value = p.city; if (p.address) addr.value = p.address; mapUrl = p.mapUrl || ''; },
+    onPick: p => {
+      if (p.city) city.value = p.city; if (p.address) addr.value = p.address; mapUrl = p.mapUrl || '';
+      if (p.area && !area.value) area.value = p.area;
+    },
   });
   const btn = h('button.btn.primary', '儲存');
   const s = sheet(r.unknown ? '設定店名' : '修改店名／地址', h('div.form',
     h('p.muted', { style: { margin: 0, fontSize: '13px' } }, `會套用到這張卡片的 ${r.count} 張照片。輸入已存在的店名可合併成同一張卡。`),
     h('div.field', h('label', '店名'), name, helper),
-    h('div.field', h('label', '縣市'), city),
+    h('div.field-row', h('div.field', h('label', '縣市'), city), h('div.field', h('label', '區域'), area)),
     h('div.field', h('label', '地址'), addr)),
   [h('button.btn', { on: { click: () => s.close() } }, '取消'), btn]);
   btn.onclick = async () => {
     btn.disabled = true;
     try {
-      await api('restaurant.rename', { itemIds: r.itemIds, name: name.value, city: city.value, address: addr.value, mapUrl });
+      await api('restaurant.rename', { itemIds: r.itemIds, name: name.value, city: city.value, area: area.value, address: addr.value, mapUrl });
       s.close(); parent.close(); toast('已更新');
       location.reload();
     } catch (e) { toast(e.message, 'err'); btn.disabled = false; }

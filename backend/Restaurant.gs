@@ -8,9 +8,30 @@ function normShop_(s) {
   return String(s || '').replace(/[\s　·•・\-－_]/g, '').replace(/[（(].*?[)）]/g, '').toLowerCase();
 }
 
-/** 「臺北市」「台北市」視為同一縣市 */
+const TW_CITIES = ['台北市', '新北市', '基隆市', '桃園市', '新竹市', '新竹縣', '苗栗縣', '台中市', '彰化縣', '南投縣',
+  '雲林縣', '嘉義市', '嘉義縣', '台南市', '高雄市', '屏東縣', '宜蘭縣', '花蓮縣', '台東縣', '澎湖縣', '金門縣', '連江縣'];
+
+/** 「臺北市」「台北市」視為同一縣市；只填「桃園」自動補成「桃園市」 */
 function normCity_(s) {
-  return String(s || '').trim().replace(/臺/g, '台');
+  s = String(s || '').trim().replace(/臺/g, '台');
+  if (s.length === 2) {
+    const hit = TW_CITIES.filter(c => c.slice(0, 2) === s);
+    if (hit.length === 1) return hit[0]; // 新竹、嘉義有市與縣，不自動判斷
+  }
+  return s;
+}
+
+/** 從地址取出行政區，例：「330桃園市八德區介壽路…」→「八德」 */
+function areaFromAddress_(addr) {
+  const s = String(addr || '').replace(/臺/g, '台').replace(/^[\d\s]+/, '').replace(/^台灣/, '');
+  const m = /^(?:[^\d\s市縣]{2}[市縣])?([^\d\s市縣區鄉鎮路街]{1,3}?)(區|鄉|鎮|市)/.exec(s);
+  if (!m) return '';
+  return m[1].length === 1 ? m[1] + m[2] : m[1]; // 「東區」「北區」保留「區」
+}
+
+function restArea_(r) {
+  const ex = r.Extra || {};
+  return String(ex.area || '').trim() || areaFromAddress_(ex.address || r.Location);
 }
 
 function restaurants_(p) {
@@ -22,11 +43,13 @@ function restaurants_(p) {
     const name = String(ex.shop_name || '').trim();
     const key = name ? normShop_(name) + '|' + normCity_(r.City) : '__unknown__';
     const g = groups[key] || (groups[key] = {
-      key, name: name || '未辨識店家', unknown: !name, items: [], cities: {}, types: {}, dishes: {},
+      key, name: name || '未辨識店家', unknown: !name, items: [], cities: {}, areas: {}, types: {}, dishes: {},
       address: '', mapUrl: '', country: '', ratings: [], favorite: false, unconfirmed: false, last: '',
     });
     g.items.push(r);
     if (r.City) g.cities[normCity_(r.City)] = (g.cities[normCity_(r.City)] || 0) + 1;
+    const area = restArea_(r);
+    if (area) g.areas[area] = (g.areas[area] || 0) + 1;
     if (r.Country && !g.country) g.country = r.Country;
     if (ex.food_type) String(ex.food_type).split(/[、,，/]/).map(s => s.trim()).filter(Boolean)
       .forEach(t => { g.types[t] = (g.types[t] || 0) + 1; });
@@ -48,7 +71,7 @@ function restaurants_(p) {
     const cover = byRating.find(r => r.Thumbnail_File_ID) || byRating[0];
     return {
       key: g.key, name: g.name, unknown: g.unknown,
-      city: top(g.cities)[0] || '', country: g.country,
+      city: top(g.cities)[0] || '', area: top(g.areas)[0] || '', country: g.country,
       types: top(g.types), dishes: top(g.dishes).slice(0, 12),
       address: g.address, mapUrl: g.mapUrl,
       count: g.items.length,
@@ -61,13 +84,20 @@ function restaurants_(p) {
 
   // 篩選面板資料（篩選前計算）
   const facet = (fn) => list.reduce((m, r) => { fn(r).forEach(v => { if (v) m[v] = (m[v] || 0) + 1; }); return m; }, {});
-  const facets = { cities: facet(r => [r.city]), types: facet(r => r.types) };
+  const areas = {};
+  list.forEach(r => {
+    if (!r.city || !r.area) return;
+    const m = areas[r.city] || (areas[r.city] = {});
+    m[r.area] = (m[r.area] || 0) + 1;
+  });
+  const facets = { cities: facet(r => [r.city]), types: facet(r => r.types), areas };
 
   if (p.city) list = list.filter(r => r.city === normCity_(p.city));
+  if (p.area) list = list.filter(r => r.area === p.area);
   if (p.type) list = list.filter(r => r.types.indexOf(p.type) >= 0);
   if (p.q) {
     const q = String(p.q).toLowerCase();
-    list = list.filter(r => [r.name, r.city, r.address, r.types.join(' '), r.dishes.join(' ')].join(' ').toLowerCase().indexOf(q) >= 0);
+    list = list.filter(r => [r.name, r.city, r.area, r.address, r.types.join(' '), r.dishes.join(' ')].join(' ').toLowerCase().indexOf(q) >= 0);
   }
   const sorters = {
     recent: (a, b) => cmp_(b.lastDate, a.lastDate),
@@ -105,8 +135,9 @@ function restaurantRename_(p) {
         delete fs['Extra.address'];
         if (p.mapUrl) extra.map_url = String(p.mapUrl).slice(0, 500);
       }
+      if (p.area !== undefined) extra.area = String(p.area).trim().slice(0, 30);
       const patch = { Extra: extra, Field_Status: fs, Updated_At: ts, Version: r.Version + 1 };
-      if (p.city !== undefined) { patch.City = String(p.city).trim(); delete fs.City; }
+      if (p.city !== undefined) { patch.City = normCity_(p.city); delete fs.City; }
       const still = Object.keys(fs).some(k => fs[k] === 'unconfirmed');
       if (r.Status === 'pending_review' && !still) patch.Status = 'active';
       updateRow_('Gallery', r._row, patch);

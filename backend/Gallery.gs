@@ -137,6 +137,7 @@ function update_(p) {
       delete patch.Status; // 刪除／還原必須走專用 API
     }
     if ('Title' in patch) patch.Title = String(patch.Title).slice(0, 200);
+    if ('City' in patch) patch.City = normCity_(patch.City);
     if ('Rating' in patch) patch.Rating = clampRating_(patch.Rating);
     if ('Is_Favorite' in patch) patch.Is_Favorite = !!patch.Is_Favorite;
     if ('Event_Date' in patch) patch.Event_Date = normDate_(patch.Event_Date);

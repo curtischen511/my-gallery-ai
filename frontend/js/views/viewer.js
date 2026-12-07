@@ -4,7 +4,7 @@ import { api } from '../api.js';
 import { store, catName, catSchema, ensureCategories, refreshHome } from '../store.js';
 import { thumbUrl, originalBlob, previewBlob } from '../media.js';
 import { runAi, reviewSuggestion, aiNameBtn } from './ai.js';
-import { cityInput, shopHelper } from '../place.js';
+import { cityInput, shopHelper, areaFromAddress } from '../place.js';
 
 let current = null; // { el, id, item, cleanup }
 
@@ -578,6 +578,7 @@ export function openEditor(item) {
             if (r.name && r.name !== input.value && !input.value.trim()) { input.value = r.name; extra.shop_name = r.name; }
             confirmField('Extra.shop_name');
             setX('address', r.address);
+            if (inputs.area && !inputs.area.value) setX('area', r.area || areaFromAddress(r.address));
             setX('map_url', r.mapUrl);
             if (r.city) { city.value = r.city; confirmField('City'); }
             if (r.country && !country.value) country.value = r.country;

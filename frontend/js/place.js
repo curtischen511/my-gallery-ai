@@ -20,6 +20,28 @@ export function cityInput(value = '', placeholder = '選擇或輸入縣市') {
   return h('input', { type: 'text', value: value || '', placeholder, list: 'dl-cities', autocomplete: 'off' });
 }
 
+/** 從地址取出行政區，例：「330桃園市八德區介壽路…」→「八德」 */
+export function areaFromAddress(addr) {
+  const s = String(addr || '').replace(/臺/g, '台').replace(/^[\d\s]+/, '').replace(/^台灣/, '');
+  const m = /^(?:[^\d\s市縣]{2}[市縣])?([^\d\s市縣區鄉鎮路街]{1,3}?)(區|鄉|鎮|市)/.exec(s);
+  if (!m) return '';
+  return m[1].length === 1 ? m[1] + m[2] : m[1];
+}
+
+/** 區域欄位：建議清單來自已收藏餐廳（依縣市） */
+export function areaInput(value = '', getCity) {
+  const dl = datalist('dl-areas');
+  const input = h('input', { type: 'text', value: value || '', placeholder: '例：青埔、八德（選填）', list: 'dl-areas', autocomplete: 'off' });
+  input.addEventListener('focus', () => {
+    loadShops().then(list => {
+      const city = (getCity?.() || '').replace(/臺/g, '台');
+      const set = new Set(list.filter(r => r.area && (!city || r.city.startsWith(city.slice(0, 2)))).map(r => r.area));
+      dl.replaceChildren(...[...set].map(a => h('option', { value: a })));
+    });
+  });
+  return input;
+}
+
 /* ---------- 已收藏的餐廳（店名建議） ---------- */
 let shopsP = null;
 function loadShops() {
@@ -51,7 +73,7 @@ export function shopHelper(nameInput, { getCity, onPick }) {
     const v = nameInput.value.trim();
     const hit = shops.find(r => r.name === v);
     if (hit) {
-      onPick({ name: hit.name, city: hit.city, country: hit.country, address: hit.address, mapUrl: hit.mapUrl });
+      onPick({ name: hit.name, city: hit.city, area: hit.area, country: hit.country, address: hit.address, mapUrl: hit.mapUrl });
       toast(`已帶入「${hit.name}」的縣市與地址`);
     }
   });
@@ -81,7 +103,7 @@ export function shopHelper(nameInput, { getCity, onPick }) {
         results.replaceChildren(
           h('div.muted', { style: { fontSize: '12px' } }, '點選正確的那一間，會自動填入縣市與地址：'),
           ...d.results.map(r => h('button.place-opt', { type: 'button', on: { click: () => {
-            onPick(r);
+            onPick({ ...r, area: areaFromAddress(r.address) });
             results.replaceChildren(h('div.muted', { style: { fontSize: '12px' } }, '✓ 已填入：' + r.address));
           } } }, h('b', r.name), h('span', [r.city, r.address].filter(Boolean).join(' · ')), r.phone ? h('small', r.phone) : null)));
       }

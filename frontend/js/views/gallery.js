@@ -1,4 +1,4 @@
-import { h, svg, ICONS, itemCard, listRow, Masonry, sheet, toast, confirmDialog, CAT_EMOJI } from '../ui.js';
+import { h, svg, ICONS, itemCard, listRow, sheet, toast, confirmDialog, CAT_EMOJI } from '../ui.js';
 import { aiNameBtn } from './ai.js';
 import { api, cached } from '../api.js';
 import { CONFIG } from '../config.js';
@@ -255,8 +255,11 @@ export async function renderGallery(view, query, { preset = {}, title } = {}) {
     masonry = list = null;
     if (pref.mode === 'list') list = results.appendChild(h('div.list'));
     else {
-      masonry = new Masonry(results, colsFor(results.clientWidth || view.clientWidth, pref.mode));
-      masonry.el.classList.toggle('dense', pref.mode === 'dense');
+      // 整齊方格：每張同樣大小（正方形裁切），排版一致
+      const n = colsFor(results.clientWidth || view.clientWidth, pref.mode);
+      const el = results.appendChild(h('div.ugrid', { className: 'ugrid' + (pref.mode === 'dense' ? ' dense' : ''),
+        style: { gridTemplateColumns: `repeat(${n}, minmax(0, 1fr))` } }));
+      masonry = { n, add: card => el.appendChild(card) };
     }
     items.forEach(addItem);
   }
@@ -274,7 +277,7 @@ export async function renderGallery(view, query, { preset = {}, title } = {}) {
     store.lastList = items; openViewer(item.ID);
   };
   function addItem(it) {
-    const el = list ? list.appendChild(listRow(it, open)) : masonry.add(itemCard(it, { onClick: open }), it);
+    const el = list ? list.appendChild(listRow(it, open)) : masonry.add(itemCard(it, { square: true, onClick: open }));
     if (el && selected.has(it.ID)) el.classList.add('sel');
   }
 
@@ -391,7 +394,7 @@ export async function renderGallery(view, query, { preset = {}, title } = {}) {
   }
 
   // 無限捲動
-  const sentinelObs = new IntersectionObserver(en => { if (en[0].isIntersecting) load(); }, { rootMargin: '800px' });
+  const sentinelObs = new IntersectionObserver(en => { if (en[0].isIntersecting) load(); }, { root: view, rootMargin: '800px' });
   sentinelObs.observe(more);
   const onResize = debounce(() => { if (masonry && colsFor(results.clientWidth, pref.mode) !== masonry.n) layout(); }, 200);
   window.addEventListener('resize', onResize);
@@ -404,7 +407,7 @@ export async function renderGallery(view, query, { preset = {}, title } = {}) {
     if (d._deleted || (preset.favorite && !d.Is_Favorite)) { items.splice(i, 1); total--; }
     else items[i] = d;
     countEl.textContent = `共 ${total} 筆`;
-    const y = window.scrollY; layout(); window.scrollTo(0, y);
+    const y = view.scrollTop; layout(); view.scrollTop = y;
   };
   const onUploaded = () => { if (view.isConnected) reload(); };
   window.addEventListener('mg:item-changed', onChanged);
