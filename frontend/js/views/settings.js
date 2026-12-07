@@ -3,6 +3,7 @@ import { api, getSession } from '../api.js';
 import { logout } from '../auth.js';
 import { idb } from '../idb.js';
 import { store } from '../store.js';
+import { clearLocal } from '../data.js';
 
 export async function renderSettings(view, ctx = {}) {
   const s = getSession();
@@ -83,6 +84,7 @@ function row(title, sub, action) {
 async function doLogout() {
   if (!await confirmDialog('登出？', '登出後需要重新以 Google 帳號登入。', { okText: '登出' })) return;
   await logout();
+  await clearLocal(); // 清除手機上的收藏資料鏡像
   location.hash = '#/home';
   location.reload();
 }

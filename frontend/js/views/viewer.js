@@ -1,6 +1,7 @@
 // 大圖檢視：左右滑動、完整資訊、編輯、星級、最愛、下載、刪除
 import { h, svg, ICONS, sheet, toast, confirmDialog, stars, starInput, fmtDate, isImage, fileLabel, hasUnconfirmed } from '../ui.js';
 import { api } from '../api.js';
+import * as data from '../data.js';
 import { store, catName, catSchema, ensureCategories, categoriesNow, refreshHome } from '../store.js';
 import { thumbUrl, originalBlob, previewBlob } from '../media.js';
 import { runAi, reviewSuggestion, aiNameBtn } from './ai.js';
@@ -219,7 +220,7 @@ async function load(id) {
   c.nextBtn.hidden = i < 0 || i >= list.length - 1;
 
   // 先用縮圖立即顯示，再載入原圖
-  const seed = list[i];
+  const seed = list[i] || data.get(id);
   c.stage.querySelectorAll('img,.doc-ph,.vload').forEach(n => n.remove());
   const img = h('img', { alt: seed?.Title || '', draggable: false });
   img.addEventListener('load', () => c.zoom.refit());
@@ -231,7 +232,8 @@ async function load(id) {
 
   // 預覽圖與資料同時開始載入（不必等資料回來）
   const pvP = previewBlob(id).catch(() => ({ missing: true }));
-  const itemP = api('get', { id });
+  // 完整資料（含 AI 分析）向後端取得；離線或失敗時用本機資料
+  const itemP = api('get', { id }).catch(e => { const local = data.get(id); if (local) return local; throw e; });
   showLarge(id, img, seed, pvP, itemP);
 
   let item;
@@ -373,11 +375,9 @@ function renderInfo(item) {
 }
 
 async function browseGroup(item) {
-  try {
-    const { group, items } = await api('group.items', { id: item.Group_ID });
-    store.lastList = items.map(x => ({ ...x, Group_Title: group.Title }));
-    load(item.ID);
-  } catch (e) { toast(e.message, 'err'); }
+  const { group, items } = data.groupItems(item.Group_ID);
+  store.lastList = items.map(x => ({ ...x, Group_Title: group.Title }));
+  load(item.ID);
 }
 
 async function renameGroup(item) {

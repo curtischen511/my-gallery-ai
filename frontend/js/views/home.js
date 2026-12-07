@@ -1,8 +1,7 @@
 import { h, svg, ICONS, CAT_EMOJI, itemCard, toast } from '../ui.js';
-import { store, homeCached } from '../store.js';
+import { store } from '../store.js';
+import * as data from '../data.js';
 import { thumbUrl } from '../media.js';
-import { cached } from '../api.js';
-import { CONFIG } from '../config.js';
 import { openViewer } from './viewer.js';
 
 export async function renderHome(view, ctx = {}) {
@@ -26,19 +25,26 @@ export async function renderHome(view, ctx = {}) {
     shown = sig;
     body.replaceChildren(content(d));
   };
-  const c = homeCached(d => { if (view.isConnected) show(d); }, { signal: ctx.signal });
-  const first = store.home || c.old;
-  if (first) show(first);
-  c.fresh.then(() => prefetchGallery()).catch(() => {});
-  try {
-    await c.fresh;
-  } catch (e) {
+  // 本機資料庫：立即顯示；同步完成後自動更新
+  const refresh = () => {
     if (!view.isConnected) return;
-    // 網路失敗：保留本機資料，只有完全沒有資料時才顯示錯誤
-    if (!first) body.replaceChildren(h('div.empty', '無法載入：' + e.message,
-      h('div', { style: { marginTop: '12px' } }, h('button.btn', { on: { click: () => location.reload() } }, '重試'))));
-    else toast('目前顯示的是上次的資料（' + e.message + '）', 'err');
-  }
+    if (data.hasData()) { show(data.home()); prefetchGallery(); }
+  };
+  const onData = () => refresh();
+  const onStatus = e => {
+    // 第一次使用且同步失敗：顯示錯誤與重試（有本機資料時只在頂部狀態列提示）
+    if (!view.isConnected || data.hasData() || e.detail.state !== 'error') return;
+    body.replaceChildren(h('div.empty', '無法載入：' + e.detail.error,
+      h('div', { style: { marginTop: '12px' } }, h('button.btn', { on: { click: () => { body.replaceChildren(skeleton()); data.sync(); } } }, '重試'))));
+  };
+  window.addEventListener('mg:data', onData);
+  window.addEventListener('mg:sync-status', onStatus);
+  await data.ready();
+  refresh();
+  return () => {
+    window.removeEventListener('mg:data', onData);
+    window.removeEventListener('mg:sync-status', onStatus);
+  };
 }
 
 function content(d) {
@@ -83,15 +89,14 @@ function strip(title, items, more, onClick) {
       : h('div.empty', { style: { padding: '20px' } }, '目前沒有項目'));
 }
 
-/** 閒置時先把圖庫第一頁與縮圖抓好，切到圖庫時立即顯示 */
+/** 閒置時先把圖庫第一頁的縮圖抓好，切到圖庫時立即顯示 */
 let prefetched = false;
 function prefetchGallery() {
   if (prefetched) return;
   prefetched = true;
-  const run = () => cached('list', { sort: 'newest', offset: 0, limit: CONFIG.PAGE_SIZE, collapse: true }).fresh
-    .then(r => r.items.slice(0, 24).forEach(it => thumbUrl(it.ID)))
-    .catch(() => { prefetched = false; });
-  (window.requestIdleCallback || (fn => setTimeout(fn, 1500)))(run);
+  (window.requestIdleCallback || (fn => setTimeout(fn, 1500)))(() => {
+    data.query({ sort: 'newest', collapse: true }).slice(0, 24).forEach(it => thumbUrl(it.ID));
+  });
 }
 
 function skeleton() {

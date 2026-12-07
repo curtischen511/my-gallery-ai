@@ -8,6 +8,7 @@
 
 const ROUTES = {
   'home': p => home_(),
+  'sync': p => sync_(p),
   'list': p => list_(p),
   'facets': p => facets_(),
   'get': p => get_(p),

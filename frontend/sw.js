@@ -3,11 +3,11 @@
 // API 與 Google 登入不經快取；縮圖由 IndexedDB 負責。
 // 正式版與 /beta/ 測試版在同一網域：快取名稱加上各自的前綴，啟用新版時只清除自己的舊快取
 const PREFIX = /\/beta\/$/.test(new URL(self.registration.scope).pathname) ? 'mgb-' : 'mg-';
-const VERSION = PREFIX + 'v2.0.0-a1';
+const VERSION = PREFIX + 'v2.0.0-a2';
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/api.js', 'js/auth.js', 'js/config.js', 'js/idb.js', 'js/media.js', 'js/store.js',
-  'js/ui.js', 'js/uploader.js', 'js/place.js',
+  'js/ui.js', 'js/uploader.js', 'js/place.js', 'js/data.js', 'js/geo.js',
   'js/views/home.js', 'js/views/gallery.js', 'js/views/viewer.js', 'js/views/upload.js', 'js/views/settings.js', 'js/views/ai.js', 'js/views/restaurants.js',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
 ];

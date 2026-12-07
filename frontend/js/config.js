@@ -1,11 +1,12 @@
 // 前端設定（皆非機密）
 
 // 測試版（GitHub Pages 的 /beta/ 子路徑）：使用獨立的本機資料庫與後端部署，不影響正式版的本機資料與上傳佇列
-export const IS_BETA = /\/beta\//.test(location.pathname);
+// 本機開發（localhost）也視為測試版，使用測試用後端
+export const IS_BETA = /\/beta\//.test(location.pathname) || location.hostname === 'localhost';
 
 const PROD_API = 'https://script.google.com/macros/s/AKfycbwDcvpjdB9Fbu9MUykWDRBPdm2IwE4f9jRs-Z8X3dcJpcDhib0ATDGRIQndNoqjQvNK5w/exec';
 // V2.0 測試用的後端部署（同一份 Apps Script 程式與資料，不同的部署版本）。未設定時沿用正式網址。
-const BETA_API = '';
+const BETA_API = 'https://script.google.com/macros/s/AKfycby9vJ8ubT1PjBaFQhzavcJJqUlv9kiXSczWZvBC2ioroyhFIsd4kvSLaoW7BqurYujd2Q/exec'; // @20 V2.0-A
 
 export const CONFIG = {
   API_URL: IS_BETA && BETA_API ? BETA_API : PROD_API,

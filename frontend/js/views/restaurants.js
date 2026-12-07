@@ -1,6 +1,7 @@
 // 美食 → 餐廳小卡：同一間店的照片整合成一張卡，可依縣市、餐點類型篩選
 import { h, svg, ICONS, sheet, toast, confirmDialog, itemCard } from '../ui.js';
-import { api, cached } from '../api.js';
+import { api } from '../api.js';
+import * as data from '../data.js';
 import { store } from '../store.js';
 import { thumbUrl } from '../media.js';
 import { openViewer } from './viewer.js';
@@ -87,20 +88,18 @@ export async function renderRestaurants(view, query, ctx = {}) {
     load();
   }
 
+  /** 本機計算（不連網，切換縣市／類型立即完成） */
   function load() {
-    const c = cached('restaurants', { city: f.city, area: f.area, type: f.type, q: f.q, sort: f.sort },
-      d => { if (view.isConnected) render(d); }, { signal: ctx.signal });
-    if (c.old) render(c.old);
-    else grid.replaceChildren(h('div.load-more', h('span.spinner')));
-    c.fresh.catch(e => {
-      if (!view.isConnected) return;
-      if (c.old) toast('目前顯示的是上次的資料（' + e.message + '）', 'err');
-      else grid.replaceChildren(h('div.empty', e.message, h('div', { style: { marginTop: '12px' } },
-        h('button.btn', { on: { click: load } }, svg(ICONS.retry), '重試'))));
-    });
+    if (!view.isConnected) return;
+    if (!data.hasData()) { grid.replaceChildren(h('div.load-more', h('span.spinner'), h('span.muted', { style: { marginLeft: '8px' } }, '第一次同步資料中…'))); return; }
+    render(data.restaurants({ city: f.city, area: f.area, type: f.type, q: f.q, sort: f.sort }));
   }
 
+  const onData = () => load();
+  window.addEventListener('mg:data', onData);
+  await data.ready();
   load();
+  return () => window.removeEventListener('mg:data', onData);
 }
 
 function restCard(r) {
@@ -134,10 +133,8 @@ async function openRestaurant(r) {
   const s = sheet(r.name, h('div', r.unconfirmed ? h('p.badge.warn', { style: { display: 'block', padding: '6px 10px' } }, 'AI 辨識的店名或縣市尚未確認，可按「修改店名」確認') : null,
     info, actions, h('h4', { style: { margin: '14px 0 8px' } }, `照片（${r.count}）`), photos),
     [h('button.btn', { on: { click: () => s.close() } }, '關閉')]);
-  try {
-    const { items } = await api('restaurant.items', { itemIds: r.itemIds });
-    photos.replaceChildren(...items.map(it => itemCard(it, { square: true, onClick: item => { s.close(); store.lastList = items; openViewer(item.ID); } })));
-  } catch (e) { photos.replaceChildren(h('div.empty', e.message)); }
+  const items = data.restaurantItems(r.itemIds);
+  photos.replaceChildren(...items.map(it => itemCard(it, { square: true, onClick: item => { s.close(); store.lastList = items; openViewer(item.ID); } })));
 }
 
 function rename(r, parent) {
@@ -166,7 +163,7 @@ function rename(r, parent) {
     try {
       await api('restaurant.rename', { itemIds: r.itemIds, name: name.value, city: city.value, area: area.value, address: addr.value, mapUrl });
       s.close(); parent.close(); toast('已更新');
-      location.reload();
+      data.sync(); // 立即同步，小卡會自動更新
     } catch (e) { toast(e.message, 'err'); btn.disabled = false; }
   };
 }

@@ -7,6 +7,7 @@ import { renderUpload } from './views/upload.js';
 import { renderSettings } from './views/settings.js';
 import { renderRestaurants } from './views/restaurants.js';
 import { showViewer, closeViewerUI } from './views/viewer.js';
+import * as data from './data.js';
 
 const view = document.getElementById('view');
 const titleEl = document.getElementById('pageTitle');
@@ -109,23 +110,46 @@ function showLogin() {
       tabbar.hidden = false;
       toast(`歡迎，${user.name || user.email}`);
       loadQueue();
+      data.start();
       route();
     })
     .catch(e => { err.textContent = e.message; });
 }
 
-function updateNet() {
-  const el = document.getElementById('netStatus');
-  el.classList.toggle('offline', !navigator.onLine);
-  el.title = navigator.onLine ? '已連線' : '離線中：上傳會在恢復連線後自動繼續';
+/* ---------- 同步狀態（頂部）：已同步／更新中／離線／同步失敗 ---------- */
+const netEl = document.getElementById('netStatus');
+function fmtAgo(s) {
+  const t = new Date(s).getTime();
+  if (!t) return '';
+  const m = Math.round((Date.now() - t) / 60000);
+  return m < 1 ? '剛剛' : m < 60 ? `${m} 分鐘前` : m < 1440 ? `${Math.round(m / 60)} 小時前` : new Date(t).toLocaleDateString();
 }
+function updateNet() {
+  const s = data.status();
+  let state = s.state, label = '', title = '';
+  if (!navigator.onLine) state = 'offline';
+  if (state === 'syncing') { label = '更新中'; title = '正在與雲端同步'; }
+  else if (state === 'offline') { label = s.hasData ? '離線' : '離線中'; title = s.hasData ? `離線：顯示手機上的資料（最後同步 ${fmtAgo(s.lastSync)}）` : '目前離線'; }
+  else if (state === 'error') { label = '同步失敗'; title = '同步失敗：' + s.error + '（點一下重試）'; }
+  else { label = ''; title = s.lastSync ? `已同步（${fmtAgo(s.lastSync)}，${s.count} 筆）` : '已連線'; }
+  netEl.className = 'sync-chip ' + state;
+  netEl.querySelector('.sync-label').textContent = label;
+  netEl.title = title;
+  netEl.setAttribute('aria-label', title);
+}
+netEl.addEventListener('click', () => {
+  updateNet();
+  toast(netEl.title, data.status().state === 'error' ? 'err' : '');
+  if (navigator.onLine && data.status().state !== 'syncing') data.sync();
+});
+window.addEventListener('mg:sync-status', updateNet);
 
 window.addEventListener('hashchange', route);
 // 其他分頁登入／登出時同步
 window.addEventListener('storage', e => { if (e.key === 'mg_session') { currentBase = null; route(); } });
 window.addEventListener('mg:logout', () => { toast('登入已失效，請重新登入', 'err'); showLogin(); });
 window.addEventListener('online', () => { updateNet(); toast('網路已恢復'); });
-window.addEventListener('offline', () => { updateNet(); toast('目前離線，上傳會在恢復後繼續', 'err'); });
+window.addEventListener('offline', () => { updateNet(); toast('目前離線：可以繼續瀏覽手機上的資料，上傳會在恢復後繼續', 'err'); });
 updateNet();
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
@@ -142,5 +166,5 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
 }
 if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
 
-if (isLoggedIn()) loadQueue();
+if (isLoggedIn()) { loadQueue(); data.start(); }
 route();

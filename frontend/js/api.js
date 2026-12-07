@@ -73,6 +73,10 @@ export async function api(action, payload = {}, { retries = 2, extraBody = {}, s
         }
         throw e;
       }
+      // 寫入成功：通知本機資料庫（data.js）立即套用並在背景同步
+      if (!READ_ACTIONS.has(action)) {
+        window.dispatchEvent(new CustomEvent('mg:api-write', { detail: { action, payload, data: j.data } }));
+      }
       return j.data;
     } catch (e) {
       if (signal?.aborted) return never();

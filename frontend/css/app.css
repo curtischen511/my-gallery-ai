@@ -48,8 +48,14 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
   background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: saturate(1.4) blur(14px);
 }
 .brand { font-size: 20px; font-weight: 700; letter-spacing: -.01em; margin: 0; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.sync-dot { width: 8px; height: 8px; border-radius: 50%; background: #5a9a6e; }
-.sync-dot.offline { background: var(--danger); }
+.sync-chip { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; padding: 6px 2px 6px 8px;
+  color: var(--muted, #888); font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.sync-dot { width: 8px; height: 8px; border-radius: 50%; background: #5a9a6e; flex: none; }
+.sync-chip.syncing .sync-dot { background: #4a7fd4; animation: syncPulse 1s ease-in-out infinite; }
+.sync-chip.offline .sync-dot { background: #b0a48a; }
+.sync-chip.error .sync-dot { background: var(--danger); }
+.sync-chip.error .sync-label { color: var(--danger); }
+@keyframes syncPulse { 50% { opacity: .3; } }
 .topbar { flex: none; }
 .view { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-y: contain;
   padding: 4px max(16px, calc((100% - 1408px) / 2)) calc(var(--tabbar-h) + var(--safe-b) + 24px); outline: none; }

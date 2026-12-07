@@ -1,5 +1,6 @@
 // 跨頁面共用狀態
 import { api, cached, peekCached } from './api.js';
+import { localCategories } from './data.js';
 
 export const store = {
   home: null,          // 首頁資料（含分類 schema）
@@ -19,8 +20,10 @@ function setHome(d) {
   store.categories = d.categories;
 }
 
-/** 從本機快取載入首頁資料（同步、不連網） */
+/** 從本機資料庫或快取載入分類（同步、不連網） */
 function loadHomeFromCache() {
+  const lc = localCategories();
+  if (lc.length) { store.categories = lc; return true; }
   if (store.home) return true;
   const old = peekCached('home', {});
   if (old && old.categories) { setHome(old); return true; }
@@ -52,6 +55,9 @@ export function categoriesNow() {
   refreshHome().catch(() => {});
   return FALLBACK_CATEGORIES;
 }
+
+// 本機資料庫同步後，分類（名稱、欄位 schema）以它為準
+window.addEventListener('mg:data', () => { const lc = localCategories(); if (lc.length) store.categories = lc; });
 
 export const catName = id => (store.categories.length ? store.categories : FALLBACK_CATEGORIES).find(c => c.id === id)?.name || id;
 export const catSchema = id => store.categories.find(c => c.id === id)?.schema || [];

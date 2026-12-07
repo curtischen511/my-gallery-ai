@@ -1,11 +1,10 @@
 // 縣市下拉（可選也可自行輸入）、店名建議（來自已收藏的餐廳）、店家地址查詢（Gemini + Google 搜尋）
 import { h, toast } from './ui.js';
-import { api, cached } from './api.js';
+import { api } from './api.js';
+import * as data from './data.js';
 
-export const TW_CITIES = [
-  '台北市', '新北市', '基隆市', '桃園市', '新竹市', '新竹縣', '苗栗縣', '台中市', '彰化縣', '南投縣',
-  '雲林縣', '嘉義市', '嘉義縣', '台南市', '高雄市', '屏東縣', '宜蘭縣', '花蓮縣', '台東縣', '澎湖縣', '金門縣', '連江縣',
-];
+import { TW_CITIES, areaFromAddress } from './geo.js';
+export { TW_CITIES, areaFromAddress };
 
 function datalist(id) {
   let dl = document.getElementById(id);
@@ -18,14 +17,6 @@ export function cityInput(value = '', placeholder = '選擇或輸入縣市') {
   const dl = datalist('dl-cities');
   if (!dl.children.length) dl.append(...TW_CITIES.map(c => h('option', { value: c })));
   return h('input', { type: 'text', value: value || '', placeholder, list: 'dl-cities', autocomplete: 'off' });
-}
-
-/** 從地址取出行政區，例：「330桃園市八德區介壽路…」→「八德」 */
-export function areaFromAddress(addr) {
-  const s = String(addr || '').replace(/臺/g, '台').replace(/^[\d\s]+/, '').replace(/^台灣/, '');
-  const m = /^(?:[^\d\s市縣]{2}[市縣])?([^\d\s市縣區鄉鎮路街]{1,3}?)(區|鄉|鎮|市)/.exec(s);
-  if (!m) return '';
-  return m[1].length === 1 ? m[1] + m[2] : m[1];
 }
 
 /** 區域欄位：建議清單來自已收藏餐廳（依縣市） */
@@ -43,14 +34,9 @@ export function areaInput(value = '', getCity) {
 }
 
 /* ---------- 已收藏的餐廳（店名建議） ---------- */
-let shopsP = null;
 function loadShops() {
-  if (!shopsP) {
-    const c = cached('restaurants', { city: '', type: '', q: '', sort: 'recent' });
-    shopsP = c.old ? Promise.resolve(c.old) : c.fresh;
-    c.fresh.catch(() => { shopsP = null; });
-  }
-  return shopsP.then(d => (d.restaurants || []).filter(r => !r.unknown)).catch(() => []);
+  // 本機資料庫計算（不連網）；每次重新計算，才會包含剛新增的店
+  return data.ready().then(() => data.restaurants({}).restaurants.filter(r => !r.unknown)).catch(() => []);
 }
 
 /**
