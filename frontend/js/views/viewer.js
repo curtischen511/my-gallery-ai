@@ -3,7 +3,7 @@ import { h, svg, ICONS, sheet, toast, confirmDialog, stars, starInput, fmtDate, 
 import { api } from '../api.js';
 import { store, catName, catSchema, ensureCategories, refreshHome } from '../store.js';
 import { thumbUrl, originalBlob } from '../media.js';
-import { runAi, reviewSuggestion } from './ai.js';
+import { runAi, reviewSuggestion, aiNameBtn } from './ai.js';
 import { cityInput, shopHelper } from '../place.js';
 
 let current = null; // { el, id, item, cleanup }
@@ -291,6 +291,7 @@ function renderInfo(item) {
       h('div', h('b', '📚 ' + (members[0]?.Group_Title || item.Group_Title || '組合')), label ? h('span.muted', ' · ' + label) : null),
       h('div.viewer-actions', { style: { margin: '8px 0 0' } },
         members.length < 2 || k < 0 ? h('button.btn.sm', { on: { click: () => browseGroup(item) } }, '瀏覽整組') : null,
+        h('button.btn.sm', { on: { click: () => setGroupCover(item) } }, svg(ICONS.cover), '設為組合封面'),
         h('button.btn.sm', { on: { click: () => renameGroup(item) } }, svg(ICONS.edit), '組合名稱'),
         h('button.btn.sm', { on: { click: () => ungroup(item) } }, '移出這組')));
   }
@@ -327,7 +328,8 @@ async function renameGroup(item) {
   const cur = (store.lastList || []).find(x => x.Group_ID === item.Group_ID && x.Group_Title)?.Group_Title || '';
   const input = h('input', { type: 'text', value: cur, placeholder: '組合名稱' });
   const btn = h('button.btn.primary', '儲存');
-  const s = sheet('組合名稱', h('div.form', h('div.field', h('label', '名稱（也會改 Drive 資料夾名稱）'), input)),
+  const s = sheet('組合名稱', h('div.form', h('div.field', h('label', '名稱（也會改 Drive 資料夾名稱）'), input,
+    aiNameBtn(input, () => ({ id: item.Group_ID })))),
     [h('button.btn', { on: { click: () => s.close() } }, '取消'), btn]);
   btn.onclick = async () => {
     btn.disabled = true;
@@ -339,6 +341,14 @@ async function renameGroup(item) {
       window.dispatchEvent(new CustomEvent('mg:uploaded'));
     } catch (e) { toast(e.message, 'err'); btn.disabled = false; }
   };
+}
+
+async function setGroupCover(item) {
+  try {
+    await api('group.setCover', { id: item.Group_ID, itemId: item.ID });
+    toast('已設為組合封面，圖庫會顯示這張');
+    window.dispatchEvent(new CustomEvent('mg:uploaded'));
+  } catch (e) { toast(e.message, 'err'); }
 }
 
 async function ungroup(item) {
@@ -452,6 +462,21 @@ export function openEditor(item) {
   };
   const inp = (v, type = 'text') => h('input', { type, value: v ?? '' });
   const title = inp(item.Title);
+  const titleAi = h('button.btn.sm', { type: 'button', style: { marginTop: '8px' } }, '✨ AI 依圖片取名');
+  titleAi.onclick = async () => {
+    titleAi.disabled = true; titleAi.textContent = '取名中…';
+    try {
+      const { results } = await api('ai.title', { ids: [item.ID], force: true }, { retries: 0 });
+      const r = results[0] || {};
+      if (r.error) throw new Error(r.error);
+      title.value = r.title;
+      // 後端已寫入標題（版本 +1）：更新目前資料，避免儲存時被判定衝突
+      const fresh = await api('get', { id: item.ID });
+      item.Version = fresh.Version;
+      if (current?.id === item.ID) { current.item = fresh; renderInfo(fresh); syncLists(fresh); }
+    } catch (e) { toast(e.message, 'err'); }
+    finally { titleAi.disabled = false; titleAi.textContent = '✨ AI 依圖片取名'; }
+  };
   const catSel = h('select', store.categories.map(c => h('option', { value: c.id, selected: c.id === category }, c.name)));
   const eventDate = inp(item.Event_Date, 'date');
   const country = inp(item.Country), city = cityInput(item.City), loc = inp(item.Location);
@@ -518,7 +543,7 @@ export function openEditor(item) {
 
   const saveBtn = h('button.btn.primary', '儲存');
   const s = sheet('編輯收藏', h('div.form',
-    field('標題', title),
+    h('div.field', h('label', '標題'), title, titleAi),
     h('div.field-row', field('分類', catSel), field('事件／拍攝日期', eventDate, 'Event_Date')),
     field('喜好星級', starInput(rating, v => { rating = v; })),
     h('div.field-row', field('國家', country, 'Country'), (wraps.City = field('縣市', city, 'City'))),

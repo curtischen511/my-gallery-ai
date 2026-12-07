@@ -1,4 +1,5 @@
-import { h, svg, ICONS, itemCard, listRow, Masonry, sheet, toast, CAT_EMOJI } from '../ui.js';
+import { h, svg, ICONS, itemCard, listRow, Masonry, sheet, toast, confirmDialog, CAT_EMOJI } from '../ui.js';
+import { aiNameBtn } from './ai.js';
 import { api, cached } from '../api.js';
 import { CONFIG } from '../config.js';
 import { store, ensureCategories, catName } from '../store.js';
@@ -40,15 +41,21 @@ export async function renderGallery(view, query, { preset = {}, title } = {}) {
     Object.entries(SORTS).map(([k, v]) => h('option', { value: k, selected: f.sort === k }, v)));
   const modeSeg = h('div.seg', { role: 'group', 'aria-label': '顯示模式' });
   const filterBtn = h('button.chip', { on: { click: openFilters } }, svg(ICONS.filter), '篩選');
-  // 選取模式：勾選多張 → 合併成一組
+  // 選取模式：勾選多張 → 合併、移動、AI 命名、刪除
   let selecting = false;
   const selected = new Map(); // ID → item
   const selectBtn = h('button.chip', { on: { click: () => setSelecting(!selecting) } }, '☑ 選取');
   const selCount = h('b');
-  const mergeBtn = h('button.btn.primary.sm', { on: { click: mergeSelected } }, '📚 合併成一組');
+  const actBtn = (label, fn, cls = '') => h('button.btn.sm' + cls, { on: { click: fn } }, label);
+  const mergeBtn = actBtn('📚 合併', mergeSelected, '.primary');
+  const moveBtn = actBtn('↪ 移動', moveSelected);
+  const titleBtn = actBtn('✨ 取名', titleSelected);
+  const delBtn = actBtn('🗑 刪除', deleteSelected, '.danger');
   const selBar = h('div.selbar', { hidden: true },
-    h('div', selCount, h('div.muted', { style: { fontSize: '12px' } }, '點選同一分類的圖片')),
-    h('button.btn.sm', { on: { click: () => setSelecting(false) } }, '取消'), mergeBtn);
+    h('div.selbar-top', selCount, h('button.link', { on: { click: () => setSelecting(false) } }, '取消')),
+    h('div.selbar-acts', mergeBtn, moveBtn, titleBtn, delBtn));
+  // 只有檔名（IMG_1234）的圖片：提示一鍵 AI 取名
+  const untitledBox = h('div');
   const foodLink = h('a.chip.on', { href: '#/restaurants' }, '🍽️ 餐廳小卡');
   const activeChips = h('div.chips', { style: { marginTop: '8px' } });
   const results = h('div');
@@ -59,6 +66,7 @@ export async function renderGallery(view, query, { preset = {}, title } = {}) {
       svg(ICONS.search), search),
     h('div', { style: { marginTop: '12px' } }, catChips),
     activeChips,
+    untitledBox,
     h('div.toolbar', countEl, foodLink, filterBtn, selectBtn, sortSel, modeSeg),
     results, more, selBar);
 
@@ -70,11 +78,13 @@ export async function renderGallery(view, query, { preset = {}, title } = {}) {
     results.querySelectorAll('.sel').forEach(n => n.classList.remove('sel'));
     updateSelBar();
   }
+  const selN = () => [...selected.values()].reduce((a, it) => a + (it.Group_Count > 1 ? it.Group_Count : 1), 0);
   function updateSelBar() {
     selBar.hidden = !selecting;
-    const n = [...selected.values()].reduce((a, it) => a + (it.Group_Count > 1 ? it.Group_Count : 1), 0);
-    selCount.textContent = `已選 ${n} 張`;
+    const n = selN();
+    selCount.textContent = n ? `已選 ${n} 張` : '點選圖片';
     mergeBtn.disabled = n < 2;
+    moveBtn.disabled = titleBtn.disabled = delBtn.disabled = !n;
   }
   function toggleSelect(item) {
     const el = results.querySelector(`[data-id="${item.ID}"]`);
@@ -82,31 +92,130 @@ export async function renderGallery(view, query, { preset = {}, title } = {}) {
     el?.classList.toggle('sel', selected.has(item.ID));
     updateSelBar();
   }
+  /** 已是組合的卡片：展開成整組的每一張 */
+  async function expandIds(picked = [...selected.values()]) {
+    const ids = [];
+    for (const it of picked) {
+      if (it.Group_Count > 1) ids.push(...(await api('group.items', { id: it.Group_ID })).items.map(x => x.ID));
+      else ids.push(it.ID);
+    }
+    return [...new Set(ids)];
+  }
+  const finishSel = msg => { toast(msg); setSelecting(false); store.home = null; reload(); };
+
   async function mergeSelected() {
     const picked = [...selected.values()];
     const cats = new Set(picked.map(x => x.Category));
-    if (cats.size > 1) { toast('只能合併同一分類的圖片', 'err'); return; }
+    if (cats.size > 1) { toast('只能合併同一分類的圖片；可先用「移動」改分類', 'err'); return; }
     const named = picked.find(x => x.Group_Count > 1 && x.Group_Title);
-    const name = h('input', { type: 'text', value: named?.Group_Title || '', placeholder: '例：2026 年度簡報' });
+    const name = h('input', { type: 'text', value: named?.Group_Title || '', placeholder: '留空讓 AI 依圖片自動取名' });
     const btn = h('button.btn.primary', '合併');
     const s = sheet('合併成一組', h('div.form',
-      h('p.muted', { style: { margin: 0, fontSize: '13px' } }, '圖庫會顯示成一張卡，檔案移到同一個 Drive 子資料夾。之後可在單張圖片「移出這組」。'),
-      h('div.field', h('label', '組合名稱'), name)),
+      h('p.muted', { style: { margin: 0, fontSize: '13px' } }, '圖庫會顯示成一張卡，檔案移到同一個 Drive 子資料夾。'),
+      h('div.field', h('label', '組合名稱'), name, aiNameBtn(name, () => expandIds(picked)))),
     [h('button.btn', { on: { click: () => s.close() } }, '取消'), btn]);
     btn.onclick = async () => {
-      btn.disabled = true;
+      btn.disabled = true; btn.textContent = name.value.trim() ? '合併中…' : '合併並取名中…';
       try {
-        // 已是組合的卡片：展開成整組的每一張
-        const ids = [];
-        for (const it of picked) {
-          if (it.Group_Count > 1) ids.push(...(await api('group.items', { id: it.Group_ID })).items.map(x => x.ID));
-          else ids.push(it.ID);
-        }
-        await api('group.merge', { itemIds: [...new Set(ids)], title: name.value.trim() });
-        s.close(); toast('已合併成一組');
-        setSelecting(false); reload();
-      } catch (e) { toast(e.message, 'err'); btn.disabled = false; }
+        await api('group.merge', { itemIds: await expandIds(picked), title: name.value.trim() }, { retries: 0 });
+        s.close(); finishSel('已合併成一組');
+      } catch (e) { toast(e.message, 'err'); btn.disabled = false; btn.textContent = '合併'; }
     };
+  }
+
+  async function moveSelected() {
+    const picked = [...selected.values()];
+    let groups = [];
+    try { groups = (await api('groups.list')).groups; } catch (e) { toast(e.message, 'err'); }
+    const inGroup = new Set(picked.filter(x => x.Group_ID && x.Group_Count > 1).map(x => x.Group_ID));
+    const target = h('select',
+      h('optgroup', { label: '移到分類' }, store.categories.map(c => h('option', { value: 'cat:' + c.id }, `${CAT_EMOJI[c.id] || ''} ${c.name}`))),
+      h('optgroup', { label: '組合' },
+        h('option', { value: 'new' }, '➕ 建立新組合'),
+        h('option', { value: 'ungroup' }, '⤴ 移出組合（變回單張）'),
+        groups.filter(g => !inGroup.has(g.id)).map(g => h('option', { value: 'grp:' + g.id }, `📚 ${g.title || '組合'}（${g.count} 張・${catName(g.category)}）`))));
+    const newName = h('input', { type: 'text', placeholder: '留空讓 AI 依圖片自動取名' });
+    const newBox = h('div.field', { hidden: true }, h('label', '新組合名稱'), newName, aiNameBtn(newName, () => expandIds(picked)));
+    const hint = h('p.muted', { style: { margin: 0, fontSize: '12px' } });
+    const sync = () => {
+      const v = target.value;
+      newBox.hidden = v !== 'new';
+      hint.textContent = v.startsWith('cat:') ? '換分類後會移出原本的組合，檔案搬到該分類的 Drive 資料夾。'
+        : v.startsWith('grp:') ? '加入後分類會跟著這個組合。' : v === 'ungroup' ? '檔案搬回分類資料夾。' : '';
+    };
+    target.onchange = sync;
+    const pre = picked[0]?.Group_ID ? 'ungroup' : 'new';
+    target.value = pre; sync();
+    const btn = h('button.btn.primary', '移動');
+    const s = sheet(`移動 ${selN()} 張`, h('div.form', h('div.field', h('label', '移到'), target), newBox, hint),
+      [h('button.btn', { on: { click: () => s.close() } }, '取消'), btn]);
+    btn.onclick = async () => {
+      btn.disabled = true; btn.textContent = '移動中…';
+      try {
+        const v = target.value;
+        const itemIds = await expandIds(picked);
+        const payload = { itemIds };
+        if (v.startsWith('cat:')) payload.category = v.slice(4);
+        else if (v.startsWith('grp:')) payload.groupId = v.slice(4);
+        else if (v === 'ungroup') payload.ungroup = true;
+        else payload.newGroupTitle = newName.value.trim();
+        await api('items.move', payload, { retries: 0 });
+        s.close(); finishSel('已移動');
+      } catch (e) { toast(e.message, 'err'); btn.disabled = false; btn.textContent = '移動'; }
+    };
+  }
+
+  async function deleteSelected() {
+    const n = selN();
+    const ok = await confirmDialog(`刪除 ${n} 張？`, '會移到回收筒，30 天內可以在「設定 → 回收筒」還原。', { okText: '刪除', danger: true });
+    if (!ok) return;
+    try {
+      await api('items.delete', { itemIds: await expandIds(), confirm: true }, { retries: 0 });
+      finishSel(`已刪除 ${n} 張`);
+    } catch (e) { toast(e.message, 'err'); }
+  }
+
+  async function titleSelected() {
+    const ids = await expandIds();
+    const ok = await confirmDialog(`用 AI 幫 ${ids.length} 張取標題？`, '依圖片內容產生標題，會取代目前的標題（圖片會傳給 Google Gemini）。', { okText: '開始' });
+    if (!ok) return;
+    setSelecting(false);
+    await runTitles(ids, true);
+  }
+
+  /** 批次 AI 取名（每次 4 張） */
+  async function runTitles(ids, force) {
+    let ok = 0, fail = 0;
+    const bar = h('i', { style: { width: '0%' } });
+    const label = h('div', `AI 取名中 0 / ${ids.length}`);
+    untitledBox.replaceChildren(h('div.notice', h('div', { style: { flex: 1 } }, label, h('div.progress', bar))));
+    for (let i = 0; i < ids.length; i += 4) {
+      try {
+        const { results: rs } = await api('ai.title', { ids: ids.slice(i, i + 4), force }, { retries: 0 });
+        rs.forEach(r => { if (r.title && !r.error) ok++; else if (r.error) fail++; });
+      } catch (e) {
+        fail += Math.min(4, ids.length - i);
+        if (['AI_RATE_LIMIT', 'AI_NOT_CONFIGURED'].includes(e.code)) { toast(e.message, 'err'); break; }
+      }
+      const d = Math.min(i + 4, ids.length);
+      label.textContent = `AI 取名中 ${d} / ${ids.length}${fail ? `（失敗 ${fail}）` : ''}`;
+      bar.style.width = (d / ids.length * 100) + '%';
+    }
+    toast(`AI 取名完成：${ok} 張${fail ? `，失敗 ${fail} 張` : ''}`);
+    untitledBox.replaceChildren();
+    store.home = null;
+    reload();
+  }
+
+  async function checkUntitled() {
+    try {
+      const d = await api('ai.untitled', f.category ? { category: f.category } : {});
+      if (!view.isConnected) return;
+      untitledBox.replaceChildren(d.count ? h('div.notice',
+        h('div', h('b', `有 ${d.count} 張圖片的名稱只有檔名`),
+          h('div.muted', { style: { fontSize: '13px' } }, '例如 IMG_1234。讓 AI 看圖自動取名（圖片會傳給 Google Gemini）')),
+        h('button.btn.primary.sm', { on: { click: () => runTitles(d.ids, false) } }, '✨ AI 取名')) : '');
+    } catch { /* 略過 */ }
   }
 
   function renderCatChips() {
@@ -158,7 +267,7 @@ export async function renderGallery(view, query, { preset = {}, title } = {}) {
       try {
         const { group, items: members } = await api('group.items', { id: item.Group_ID });
         store.lastList = members.map(x => ({ ...x, Group_Title: group.Title }));
-        openViewer(members[0]?.ID || item.ID);
+        openViewer(group.Cover_Item_ID || members[0]?.ID || item.ID);
       } catch (e) { toast(e.message, 'err'); }
       return;
     }
@@ -214,6 +323,7 @@ export async function renderGallery(view, query, { preset = {}, title } = {}) {
     else document.getElementById('pageTitle').textContent = f.category ? catName(f.category) : '圖庫';
     layout();
     load();
+    checkUntitled();
   }
 
   async function openFilters() {

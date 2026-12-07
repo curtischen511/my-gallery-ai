@@ -38,6 +38,13 @@ const ROUTES = {
   'group.ungroup': p => groupUngroup_(p),
   'group.rename': p => groupRename_(p),
   'place.lookup': p => placeLookup_(p),
+  'group.setCover': p => groupSetCover_(p),
+  'group.suggestName': p => groupSuggestName_(p),
+  'groups.list': p => groupsList_(),
+  'items.delete': p => itemsDelete_(p),
+  'items.move': p => itemsMove_(p),
+  'ai.title': p => aiTitle_(p),
+  'ai.untitled': p => aiUntitled_(p),
   'settings.get': (p, u) => ({
     email: u.email, version: APP.VERSION, aiEnabled: getSetting_('ai_enabled', 'FALSE') === 'TRUE',
     driveFolderUrl: 'https://drive.google.com/drive/folders/' + props_().getProperty('ROOT_ID'),

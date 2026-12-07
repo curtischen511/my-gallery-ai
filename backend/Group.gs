@@ -44,12 +44,14 @@ function collapseGroups_(rows) {
     if (!r.Group_ID) return;
     count[r.Group_ID] = (count[r.Group_ID] || 0) + 1;
   });
+  const groups = groupMap_();
   rows.forEach(r => {
     if (!r.Group_ID) return;
     const f = first[r.Group_ID];
-    if (!f || (r.Group_Order || 0) < (f.Group_Order || 0)) first[r.Group_ID] = r;
+    const cover = (groups[r.Group_ID] || {}).Cover_Item_ID;
+    if (f && f.ID === cover) return;
+    if (!f || r.ID === cover || (r.Group_Order || 0) < (f.Group_Order || 0)) first[r.Group_ID] = r;
   });
-  const groups = groupMap_();
   const seen = {};
   const out = [];
   rows.forEach(r => {
@@ -76,7 +78,7 @@ function groupItems_(p) {
 function groupMerge_(p) {
   const ids = (p.itemIds || []).slice(0, 200);
   if (ids.length < 2) throw apiError_('BAD_REQUEST', '請至少選 2 張');
-  return withLock_(() => {
+  const res = withLock_(() => {
     const rows = ids.map(id => findRow_('Gallery', 'ID', id)).filter(r => r && (r.Status === 'active' || r.Status === 'pending_review'));
     if (rows.length < 2) throw apiError_('BAD_REQUEST', '請至少選 2 張');
     const category = rows[0].Category;
@@ -86,6 +88,7 @@ function groupMerge_(p) {
     const gid = existing ? existing.Group_ID : 'S' + Utilities.getUuid().replace(/-/g, '').slice(0, 16);
     let g = ensureGroup_(gid, p.title, category);
     if (p.title && String(p.title).trim() !== g.Title) g = renameGroupRow_(g, p.title);
+    p._autoName = !String(p.title || '').trim() && AUTO_GROUP_TITLE.test(g.Title);
     const folder = DriveApp.getFolderById(g.Folder_ID);
 
     const members = activeRows_().filter(r => r.Group_ID === gid);
@@ -96,8 +99,17 @@ function groupMerge_(p) {
       moveIfExists_(r.Original_File_ID, folder);
       updateRow_('Gallery', r._row, { Group_ID: gid, Group_Order: ++order, Updated_At: ts, Version: r.Version + 1 });
     });
-    return groupItems_({ id: gid });
+    return gid;
   });
+  // 沒填名稱：讓 AI 依圖片取名（失敗就保留「組合_日期」）
+  const gid = res;
+  if (p._autoName && aiKey_()) {
+    try {
+      const name = groupSuggestName_({ id: gid }).name;
+      withLock_(() => renameGroupRow_(findRow_('Groups', 'ID', gid), name));
+    } catch (e) { /* ignore */ }
+  }
+  return groupItems_({ id: gid });
 }
 
 /** 移出組合：檔案搬回分類資料夾 */
@@ -112,21 +124,7 @@ function groupUngroup_(p) {
       moveIfExists_(r.Original_File_ID, DriveApp.getFolderById(folderId_(r.Category)));
       updateRow_('Gallery', r._row, { Group_ID: '', Group_Order: 0, Updated_At: ts, Version: r.Version + 1 });
     });
-    // 只剩 1 張的組合自動解散；空的子資料夾移到垃圾桶（Drive 保留 30 天）
-    Object.keys(touched).forEach(gid => {
-      const left = readTable_('Gallery').rows.filter(r => r.Group_ID === gid && r.Status !== 'purged');
-      if (left.length === 1 && left[0].Status !== 'deleted') {
-        moveIfExists_(left[0].Original_File_ID, DriveApp.getFolderById(folderId_(left[0].Category)));
-        updateRow_('Gallery', left[0]._row, { Group_ID: '', Group_Order: 0, Updated_At: ts, Version: left[0].Version + 1 });
-      }
-      const g = findRow_('Groups', 'ID', gid);
-      if (g) {
-        try {
-          const f = DriveApp.getFolderById(g.Folder_ID);
-          if (!f.getFiles().hasNext()) f.setTrashed(true);
-        } catch (e) { /* ignore */ }
-      }
-    });
+    cleanupGroups_(Object.keys(touched));
     return { ok: true };
   });
 }

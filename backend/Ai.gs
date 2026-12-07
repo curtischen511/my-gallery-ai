@@ -268,8 +268,7 @@ function autoApplyPatch_(cur, sg) {
   const fs = Object.assign({}, cur.Field_Status || {});
   const unc = sg.unconfirmed || [];
   const empty = v => v === '' || v === null || v === undefined || (Array.isArray(v) && !v.length);
-  const looksAuto = /^(img|dsc|pxl|photo|image|screenshot|螢幕擷取畫面)[-_ ]?\d*/i.test(cur.Title || '') ||
-    cur.Title === String(cur.Original_File_Name || '').replace(/\.[^.]+$/, '');
+  const looksAuto = titleLooksAuto_(cur);
   if (sg.title && (empty(cur.Title) || looksAuto)) { patch.Title = String(sg.title).slice(0, 200); if (unc.indexOf('title') >= 0) fs.Title = 'unconfirmed'; }
   if (sg.description && empty(cur.Description)) patch.Description = sg.description;
   const map = { country: 'Country', city: 'City', location: 'Location', event_date: 'Event_Date' };

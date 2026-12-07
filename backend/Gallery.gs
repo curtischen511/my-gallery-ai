@@ -180,9 +180,10 @@ function restore_(p) {
     if (r.Status !== 'deleted') return clean_(r);
     const g = r.Group_ID ? findRow_('Groups', 'ID', r.Group_ID) : null;
     let target;
-    try { target = g ? DriveApp.getFolderById(g.Folder_ID) : null; } catch (e) { target = null; }
+    try { target = g ? DriveApp.getFolderById(g.Folder_ID) : null; if (target && target.isTrashed()) target = null; } catch (e) { target = null; }
     moveIfExists_(r.Original_File_ID, target || DriveApp.getFolderById(folderId_(r.Category)));
     const patch = { Status: 'active', Deleted_At: '', Updated_At: now_(), Version: r.Version + 1 };
+    if (r.Group_ID && !target) { patch.Group_ID = ''; patch.Group_Order = 0; }
     updateRow_('Gallery', r._row, patch);
     return clean_(Object.assign({}, r, patch));
   });

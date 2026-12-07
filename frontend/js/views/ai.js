@@ -88,3 +88,21 @@ export function reviewSuggestion(item, sg, onApplied) {
     }
   };
 }
+
+/**
+ * 「✨ AI 取名」按鈕：依圖片產生組合名稱，填入 input。
+ * getTarget() 回傳圖片 ID 陣列，或 { id: 組合ID }
+ */
+export function aiNameBtn(input, getTarget) {
+  const btn = h('button.btn.sm', { type: 'button', style: { marginTop: '8px' } }, '✨ AI 取名');
+  btn.onclick = async () => {
+    btn.disabled = true; const old = btn.textContent; btn.textContent = '取名中…（約 5～15 秒）';
+    try {
+      const t = await getTarget();
+      const { name } = await api('group.suggestName', Array.isArray(t) ? { itemIds: t } : t, { retries: 0 });
+      input.value = name;
+    } catch (e) { toast(e.message, 'err'); }
+    finally { btn.disabled = false; btn.textContent = old; }
+  };
+  return btn;
+}

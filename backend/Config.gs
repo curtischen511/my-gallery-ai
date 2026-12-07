@@ -5,7 +5,7 @@
 const APP = {
   NAME: 'My Gallery AI',
   VERSION: '1.2.0',
-  SCHEMA_VERSION: 2,
+  SCHEMA_VERSION: 3,
   ROOT_FOLDER: 'My_Gallery_AI',
   DB_NAME: 'My_Gallery_AI_DB',
   TZ: 'Asia/Taipei',
@@ -112,7 +112,7 @@ const SHEETS = {
     'Group_ID', 'Group_Order',
   ],
   // 組合：多張屬於同一份（例如同一份簡報的多頁），檔案放在同一個 Drive 子資料夾
-  Groups: ['ID', 'Title', 'Category', 'Folder_ID', 'Created_At', 'Updated_At'],
+  Groups: ['ID', 'Title', 'Category', 'Folder_ID', 'Created_At', 'Updated_At', 'Cover_Item_ID'],
   Categories: ['ID', 'Name', 'Folder_ID', 'Cover_Item_ID', 'Sort', 'Field_Schema', 'Item_Count', 'Updated_At'],
   Tags: ['Tag', 'Category', 'Count', 'Created_At', 'Updated_At'],
   Travel: [
