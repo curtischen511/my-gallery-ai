@@ -196,7 +196,7 @@ function purge_(p) {
     const r = findRow_('Gallery', 'ID', p.id);
     if (!r) throw apiError_('NOT_FOUND', '找不到此收藏');
     if (r.Status !== 'deleted') throw apiError_('BAD_REQUEST', '只能永久刪除回收筒中的項目');
-    [r.Original_File_ID, r.Thumbnail_File_ID].forEach(id => {
+    [r.Original_File_ID, r.Thumbnail_File_ID, r.Preview_File_ID].forEach(id => {
       if (!id) return;
       try { DriveApp.getFileById(id).setTrashed(true); } catch (e) { /* 已不存在 */ }
     });

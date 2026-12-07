@@ -6,6 +6,7 @@ import { store } from '../store.js';
 
 export async function renderSettings(view) {
   const s = getSession();
+  const pvRow = previewRow();
   const info = h('div.panel', h('div.panel-row', h('span.spinner')));
   view.append(
     h('section.section', h('div.section-head', h('h2', '帳號')),
@@ -23,10 +24,15 @@ export async function renderSettings(view) {
           h('button.btn.sm', { on: { click: doBackup } }, '備份')),
         row('從備份還原', '還原前會先自動備份目前的資料。',
           h('button.btn.sm', { on: { click: openRestore } }, '選擇備份')))),
+    h('section.section', h('div.section-head', h('h2', '速度')),
+      h('div.panel', pvRow)),
     h('section.section', h('div.section-head', h('h2', '本機')),
       h('div.panel',
-        row('清除縮圖快取', '釋放手機空間，縮圖會在需要時重新下載。',
-          h('button.btn.sm', { on: { click: async () => { await idb.clear('thumbs'); toast('已清除'); } } }, '清除')))),
+        row('清除圖片快取', '釋放手機空間（縮圖與預覽圖），需要時會重新下載。',
+          h('button.btn.sm', { on: { click: async () => {
+            await idb.clear('thumbs'); await idb.clear('previews').catch(() => {});
+            localStorage.removeItem('mg_pv_idx'); toast('已清除');
+          } } }, '清除')))),
   );
 
   try {
@@ -39,6 +45,35 @@ export async function renderSettings(view) {
   } catch (e) {
     info.replaceChildren(row('無法載入', e.message, null));
   }
+}
+
+/** 為舊圖片補做中尺寸預覽圖：點開大圖更快 */
+function previewRow() {
+  const btn = h('button.btn.sm', '檢查中…');
+  btn.disabled = true;
+  const sub = h('small', '點開大圖時先顯示 1600px 預覽圖，比原圖快很多。新上傳的會自動產生。');
+  const r = h('div.panel-row', h('div.pr-text', h('b', '為舊圖片產生預覽圖'), sub), btn);
+  let ids = [];
+  api('preview.missing').then(d => {
+    ids = d.ids;
+    btn.disabled = !ids.length;
+    btn.textContent = ids.length ? `產生 ${ids.length} 張` : '都已完成';
+  }).catch(e => { btn.textContent = '無法檢查'; sub.textContent = e.message; });
+  btn.onclick = async () => {
+    btn.disabled = true;
+    let done = 0, failed = 0;
+    for (let i = 0; i < ids.length; i += 8) {
+      try {
+        const res = await api('preview.build', { ids: ids.slice(i, i + 8) }, { retries: 1 });
+        done += res.done; failed += res.failed;
+      } catch (e) { failed += Math.min(8, ids.length - i); }
+      btn.textContent = `${Math.min(i + 8, ids.length)} / ${ids.length}`;
+    }
+    btn.textContent = failed ? `完成（${failed} 張稍後再試）` : '都已完成';
+    toast(`已產生 ${done} 張預覽圖${failed ? `，${failed} 張失敗（可稍後再按一次）` : ''}`);
+    if (failed) { btn.disabled = false; api('preview.missing').then(d => { ids = d.ids; }).catch(() => {}); }
+  };
+  return r;
 }
 
 function row(title, sub, action) {

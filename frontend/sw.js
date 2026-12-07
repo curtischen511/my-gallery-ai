@@ -1,6 +1,7 @@
-// Service Worker：App Shell 快取（網路優先，離線時使用快取）。
+// Service Worker：App Shell 快取優先（開 App 立即顯示，不必每次重新下載程式）。
+// ⚠️ 每次修改前端都要改 VERSION，手機才會更新到新版。
 // API 與 Google 登入不經快取；縮圖由 IndexedDB 負責。
-const VERSION = 'mg-v1.4.0';
+const VERSION = 'mg-v1.6.0';
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/api.js', 'js/auth.js', 'js/config.js', 'js/idb.js', 'js/media.js', 'js/store.js',
@@ -10,7 +11,10 @@ const SHELL = [
 ];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  // cache: 'reload' 略過瀏覽器 HTTP 快取，確保拿到這一版的檔案
+  e.waitUntil(caches.open(VERSION)
+    .then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' }))))
+    .then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {
@@ -23,11 +27,17 @@ self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== self.location.origin) return;
   e.respondWith(
-    fetch(e.request)
-      .then(res => {
-        if (res.ok) { const copy = res.clone(); caches.open(VERSION).then(c => c.put(e.request, copy)); }
+    caches.open(VERSION).then(async c => {
+      // 程式檔：快取優先（同一版本的檔案一起更新，不會新舊混用）
+      const hit = await c.match(e.request, { ignoreSearch: true });
+      if (hit) return hit;
+      try {
+        const res = await fetch(e.request);
+        if (res.ok) c.put(e.request, res.clone());
         return res;
-      })
-      .catch(() => caches.match(e.request, { ignoreSearch: true }).then(r => r || caches.match('index.html'))),
+      } catch (err) {
+        return (await c.match('index.html')) || Response.error();
+      }
+    }),
   );
 });

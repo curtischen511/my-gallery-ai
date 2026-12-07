@@ -100,7 +100,16 @@ window.addEventListener('offline', () => { updateNet(); toast('目前離線，�
 updateNet();
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  const hadController = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.register('sw.js').catch(err => console.warn('SW 註冊失敗', err));
+  // 新版本已下載完成：剛開 App 時自動重新整理，否則提示
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloading) return;
+    const busy = document.querySelector('.sheet-backdrop') || /^#\/(upload|item)/.test(location.hash);
+    if (performance.now() < 15000 && !busy) { reloading = true; location.reload(); }
+    else toast('新版本已就緒，下次開啟 App 會自動更新');
+  });
 }
 if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
 

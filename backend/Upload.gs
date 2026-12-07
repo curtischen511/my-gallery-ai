@@ -106,6 +106,13 @@ function uploadFinish_(p) {
       thumbId = DriveApp.getFolderById(folderId_('thumbs')).createFile(blob).getId();
     }
 
+    let previewId = '';
+    if (p.previewData) {
+      const blob = Utilities.newBlob(Utilities.base64Decode(p.previewData), p.previewMime || 'image/jpeg',
+        log.Item_ID + '_preview.' + (p.previewMime === 'image/webp' ? 'webp' : 'jpg'));
+      previewId = DriveApp.getFolderById(folderId_('previews')).createFile(blob).getId();
+    }
+
     const m = p.meta || {};
     const ts = now_();
     const item = {
@@ -133,6 +140,7 @@ function uploadFinish_(p) {
       AI_Status: 'none',
       Created_At: ts, Updated_At: ts, Version: 1, Deleted_At: '',
       Group_ID: log.Group_ID || '', Group_Order: log.Group_ID ? (Number(p.groupOrder) || 0) : 0,
+      Preview_File_ID: previewId,
     };
     insertRow_('Gallery', item);
     updateRow_('Upload_Log', log._row, { Status: 'registered', Finished_At: ts });

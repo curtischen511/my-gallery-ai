@@ -71,6 +71,7 @@ async function getData(it) {
 async function dropData(uploadId) {
   mem.delete(uploadId);
   await idb.del('files', uploadId).catch(() => {});
+  await idb.del('files', uploadId + ':p').catch(() => {});
 }
 
 function markLost(it) {
@@ -91,6 +92,16 @@ async function prepare(it, file) {
   if (it.mime.startsWith('image/')) {
     it.meta.eventDate = it.meta.eventDate || await exifDate(new File([blob], it.name, { type: it.mime }));
     try { await setThumb(it, await makeImageThumb(blob)); } catch { /* HEIC 等無法解碼：由後端以 Drive 縮圖補上 */ }
+    // 中尺寸預覽圖（長邊 1600px）：點開大圖時用，比原圖快很多。原圖已經很小就不用做
+    if (buf.byteLength > 700 * 1024) {
+      try {
+        const pv = await makeImageThumb(blob, 1600, 0.85);
+        if (pv.blob.size < buf.byteLength) {
+          await idb.put('files', { buf: await pv.blob.arrayBuffer(), mime: pv.blob.type }, it.uploadId + ':p');
+          it.hasPreview = true;
+        }
+      } catch { /* 交由後端用 Drive 縮圖補做 */ }
+    }
   } else if (it.mime === 'application/pdf') {
     try { await setThumb(it, await makePdfThumb(blob)); } catch { /* 交由 Drive 縮圖 */ }
   }
@@ -245,14 +256,19 @@ async function uploadOne(it) {
     it.progress = 1; await save(it);
 
     const tb = thumbBlob(it);
+    const pv = it.hasPreview ? await idb.get('files', it.uploadId + ':p').catch(() => null) : null;
+    const pvBlob = pv && pv.buf ? new Blob([pv.buf], { type: pv.mime }) : null;
     const fin = await api('upload.finish', {
       uploadId: it.uploadId,
       thumbData: tb ? await blobToBase64(tb) : '',
       thumbMime: tb?.type || '',
+      previewData: pvBlob ? await blobToBase64(pvBlob) : '',
+      previewMime: pvBlob?.type || '',
       meta: { ...it.meta, width: it.width || 0, height: it.height || 0 },
       groupOrder: it.groupOrder || 0,
     }, { retries: 3 });
     if (tb && fin.item) await primeThumb(fin.item.ID, tb);
+    if (pv && pv.buf && fin.item) await idb.put('previews', pv, fin.item.ID).catch(() => {}); // 剛上傳的圖點開立即顯示
     it.state = 'done'; it.item = fin.item;
     await dropData(it.uploadId); // 完成後釋放原檔空間
     delete it.file; it.hasData = false;

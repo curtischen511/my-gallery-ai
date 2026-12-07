@@ -23,6 +23,7 @@ function ensureSetup_(force) {
       folders[c.id] = ensureFolder_('FOLDER_' + c.id, root, c.folder).getId();
     });
     const thumbs = ensureFolder_('FOLDER_thumbs', root, SYS_FOLDERS.thumbs);
+    ensureFolder_('FOLDER_previews', root, SYS_FOLDERS.previews);
     const backup = ensureFolder_('FOLDER_backup', root, SYS_FOLDERS.backup);
     const recycle = ensureFolder_('FOLDER_recycle', backup, '回收');
 

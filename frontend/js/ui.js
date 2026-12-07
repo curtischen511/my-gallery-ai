@@ -1,5 +1,5 @@
 // UI 小工具：DOM 建構、Toast、確認對話框、底部表單、星級、卡片
-import { thumbUrl } from './media.js';
+import { thumbUrl, thumbUrlSync } from './media.js';
 
 /** h('div.cls#id', {attrs, on:{click}}, ...children) */
 export function h(sel, attrs, ...children) {
@@ -148,6 +148,9 @@ export function lazyThumb(item) {
   const img = h('img', { alt: item.Title || '', decoding: 'async', draggable: false });
   img.dataset.id = item.ID;
   img.dataset.label = fileLabel(item.Mime_Type, item.Original_File_Name) || '無縮圖';
+  // 已載入過的縮圖：直接顯示，不淡入、不等捲動偵測
+  const ready = thumbUrlSync(item.ID);
+  if (ready) { img.src = ready; img.classList.add('loaded'); return img; }
   if (io) io.observe(img); else loadThumb(img);
   return img;
 }

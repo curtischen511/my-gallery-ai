@@ -72,7 +72,7 @@ export async function exifDate(file) {
 }
 
 /** 圖片 → 縮圖 Blob（不改動原檔），回傳 { blob, width, height } */
-export async function makeImageThumb(file) {
+export async function makeImageThumb(file, max = CONFIG.THUMB_MAX, quality = CONFIG.THUMB_QUALITY) {
   let bmp;
   try {
     bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
@@ -85,7 +85,7 @@ export async function makeImageThumb(file) {
     });
   }
   const w = bmp.width, h = bmp.height;
-  const scale = Math.min(1, CONFIG.THUMB_MAX / Math.max(w, h));
+  const scale = Math.min(1, max / Math.max(w, h));
   const canvas = document.createElement('canvas');
   canvas.width = Math.round(w * scale);
   canvas.height = Math.round(h * scale);
@@ -93,7 +93,7 @@ export async function makeImageThumb(file) {
   ctx.fillStyle = '#fff';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
-  const blob = await canvasBlob(canvas);
+  const blob = await canvasBlob(canvas, quality);
   return { blob, width: w, height: h };
 }
 
@@ -114,18 +114,23 @@ export async function makePdfThumb(file) {
   return { blob, width: Math.round(vp0.width), height: Math.round(vp0.height), pages: doc.numPages };
 }
 
-function canvasBlob(canvas) {
+function canvasBlob(canvas, quality = CONFIG.THUMB_QUALITY) {
+  // iPhone Safari 不支援輸出 WebP，會默默改成很大的 PNG：此時改用 JPEG
   return new Promise(resolve => canvas.toBlob(b => {
-    if (b) return resolve(b);
-    canvas.toBlob(resolve, 'image/jpeg', CONFIG.THUMB_QUALITY);
-  }, 'image/webp', CONFIG.THUMB_QUALITY));
+    if (b && b.type === 'image/webp') return resolve(b);
+    canvas.toBlob(resolve, 'image/jpeg', quality);
+  }, 'image/webp', quality));
 }
 
 /* ---------- 縮圖讀取（IndexedDB 永久快取 + 批次請求） ---------- */
 
 const urlCache = new Map();   // itemId → objectURL
 const waiting = new Map();    // itemId → [resolve]
+const inflight = new Set();   // 正在讀取中的縮圖（避免重複請求）
 let batchTimer = null;
+
+/** 已在記憶體的縮圖網址（同步取得，切頁時可立即顯示，不必等待） */
+export const thumbUrlSync = itemId => urlCache.get(itemId) || null;
 
 export function thumbUrl(itemId) {
   if (urlCache.has(itemId)) return Promise.resolve(urlCache.get(itemId));
@@ -139,15 +144,17 @@ export function thumbUrl(itemId) {
 }
 
 async function flushThumbs() {
-  const ids = [...waiting.keys()];
+  const ids = [...waiting.keys()].filter(id => !inflight.has(id));
+  if (!ids.length) return;
+  ids.forEach(id => inflight.add(id));
   const need = [];
-  for (const id of ids) {
-    const cached = await idb.get('thumbs', id).catch(() => null);
-    if (cached) settle(id, URL.createObjectURL(cached));
+  const cached = await idb.getMany('thumbs', ids).catch(() => []);
+  ids.forEach((id, i) => {
+    if (cached[i]) settle(id, URL.createObjectURL(cached[i]));
     else need.push(id);
-  }
+  });
   const parts = [];
-  for (let i = 0; i < need.length; i += 4) parts.push(need.slice(i, i + 4));
+  for (let i = 0; i < need.length; i += 8) parts.push(need.slice(i, i + 8));
   await Promise.all(Array.from({ length: Math.min(4, parts.length) }, async () => {
     for (let part; (part = parts.shift());) await fetchThumbs(part);
   }));
@@ -171,6 +178,7 @@ async function fetchThumbs(part) {
 }
 
 function settle(id, url, noCache) {
+  inflight.delete(id);
   if (url && !noCache) urlCache.set(id, url);
   (waiting.get(id) || []).forEach(r => r(url));
   waiting.delete(id);
@@ -184,12 +192,55 @@ export async function primeThumb(itemId, blob) {
 
 /* ---------- 原圖 ---------- */
 const origCache = new Map();
-export async function originalBlob(itemId) {
-  if (origCache.has(itemId)) return origCache.get(itemId);
-  const d = await api('original', { id: itemId }, { retries: 2 });
-  if (d.tooLarge) return d;
-  const res = { blob: base64ToBlob(d.data, d.mime), name: d.name, mime: d.mime };
-  if (origCache.size > 8) origCache.delete(origCache.keys().next().value);
-  origCache.set(itemId, res);
-  return res;
+/** 原圖（記憶體保留最近 12 張；同一張同時要求時只下載一次） */
+export function originalBlob(itemId) {
+  if (origCache.has(itemId)) {
+    const p = origCache.get(itemId);
+    origCache.delete(itemId); origCache.set(itemId, p); // 最近使用移到最後
+    return p;
+  }
+  const p = api('original', { id: itemId }, { retries: 2 }).then(d => {
+    if (d.tooLarge) return d;
+    return { blob: base64ToBlob(d.data, d.mime), name: d.name, mime: d.mime };
+  });
+  p.catch(() => origCache.delete(itemId));
+  origCache.set(itemId, p);
+  while (origCache.size > 12) {
+    const k = origCache.keys().next().value;
+    origCache.get(k).then(o => { if (o && o.url) URL.revokeObjectURL(o.url); }).catch(() => {});
+    origCache.delete(k);
+  }
+  return p;
+}
+
+/* ---------- 中尺寸預覽圖（點開大圖用；手機永久快取最近 300 張） ---------- */
+const PV_INDEX = 'mg_pv_idx';
+const PV_MAX = 300;
+const pvMem = new Map();
+function pvTouch(id) {
+  let idx = [];
+  try { idx = JSON.parse(localStorage.getItem(PV_INDEX) || '[]'); } catch { /* ignore */ }
+  idx = idx.filter(x => x !== id); idx.push(id);
+  while (idx.length > PV_MAX) idb.del('previews', idx.shift()).catch(() => {});
+  try { localStorage.setItem(PV_INDEX, JSON.stringify(idx)); } catch { /* ignore */ }
+}
+
+/**
+ * 回傳 { blob } 或 { useOriginal: true }（原圖本來就小）或 { missing: true }
+ */
+export function previewBlob(itemId) {
+  if (pvMem.has(itemId)) return pvMem.get(itemId);
+  const p = (async () => {
+    const c = await idb.get('previews', itemId).catch(() => null);
+    if (c && c.buf) { pvTouch(itemId); return { blob: new Blob([c.buf], { type: c.mime }) }; }
+    const d = await api('preview', { id: itemId }, { retries: 2 });
+    if (!d.data) return d;
+    const blob = base64ToBlob(d.data, d.mime);
+    blob.arrayBuffer().then(buf => idb.put('previews', { buf, mime: d.mime }, itemId)).then(() => pvTouch(itemId)).catch(() => {});
+    return { blob };
+  })();
+  p.then(r => { if (r.missing) pvMem.delete(itemId); }, () => pvMem.delete(itemId));
+  pvMem.set(itemId, p);
+  if (pvMem.size > 20) pvMem.delete(pvMem.keys().next().value);
+  return p;
 }

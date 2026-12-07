@@ -35,7 +35,11 @@ export async function renderRestaurants(view, query) {
     el.hidden = !keys.length;
   };
 
+  let shownSig = '';
   function render(d) {
+    const sig = JSON.stringify(d);
+    if (sig === shownSig) return; // 資料沒變：不重畫
+    shownSig = sig;
     chipRow(cityChips, '全部縣市', d.facets.cities, 'city');
     chipRow(typeChips, '全部類型', d.facets.types, 'type');
     const known = d.restaurants.filter(r => !r.unknown).length;

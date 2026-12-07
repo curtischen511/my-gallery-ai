@@ -294,6 +294,14 @@ export async function renderGallery(view, query, { preset = {}, title } = {}) {
           more.replaceChildren();
         }
         r = await c.fresh;
+        const sig = list => list.map(x => [x.ID, x.Updated_At, x.Group_Count || 0, x.Group_Title || ''].join('|')).join(',');
+        if (c.old && items.length && sig(c.old.items) === sig(r.items)) {
+          // 與快取相同：不重畫（避免圖片閃爍重新載入）
+          total = r.total; offset = r.items.length; done = offset >= total;
+          countEl.textContent = `共 ${total} 筆`;
+          more.replaceChildren(done ? '' : h('button.btn', { on: { click: load } }, '載入更多'));
+          return;
+        }
         items = []; layout();
       } else {
         r = await api('list', payload);

@@ -1,6 +1,8 @@
 import { h, svg, ICONS, CAT_EMOJI, itemCard, toast } from '../ui.js';
 import { store, homeCached } from '../store.js';
 import { thumbUrl } from '../media.js';
+import { cached } from '../api.js';
+import { CONFIG } from '../config.js';
 import { openViewer } from './viewer.js';
 
 export async function renderHome(view) {
@@ -17,9 +19,17 @@ export async function renderHome(view) {
       h('a.btn', { href: '#/upload' }, svg(ICONS.image), '選擇圖片')),
     body);
 
-  const c = homeCached(d => { if (view.isConnected) body.replaceChildren(content(d)); });
+  let shown = '';
+  const show = d => {
+    const sig = JSON.stringify(d);
+    if (sig === shown) return; // 資料沒變：不重畫，圖片不會閃一下重新載入
+    shown = sig;
+    body.replaceChildren(content(d));
+  };
+  const c = homeCached(d => { if (view.isConnected) show(d); });
   const first = store.home || c.old;
-  if (first) body.replaceChildren(content(first));
+  if (first) show(first);
+  c.fresh.then(() => prefetchGallery()).catch(() => {});
   try {
     await c.fresh;
   } catch (e) {
@@ -68,6 +78,17 @@ function strip(title, items, more, onClick) {
     items.length
       ? h('div.hscroll', items.map(it => itemCard(it, { square: true, onClick })))
       : h('div.empty', { style: { padding: '20px' } }, '目前沒有項目'));
+}
+
+/** 閒置時先把圖庫第一頁與縮圖抓好，切到圖庫時立即顯示 */
+let prefetched = false;
+function prefetchGallery() {
+  if (prefetched) return;
+  prefetched = true;
+  const run = () => cached('list', { sort: 'newest', offset: 0, limit: CONFIG.PAGE_SIZE, collapse: true }).fresh
+    .then(r => r.items.slice(0, 24).forEach(it => thumbUrl(it.ID)))
+    .catch(() => { prefetched = false; });
+  (window.requestIdleCallback || (fn => setTimeout(fn, 1500)))(run);
 }
 
 function skeleton() {

@@ -2,7 +2,7 @@
 import { h, svg, ICONS, sheet, toast, confirmDialog, stars, starInput, fmtDate, isImage, fileLabel, hasUnconfirmed } from '../ui.js';
 import { api } from '../api.js';
 import { store, catName, catSchema, ensureCategories, refreshHome } from '../store.js';
-import { thumbUrl, originalBlob } from '../media.js';
+import { thumbUrl, originalBlob, previewBlob } from '../media.js';
 import { runAi, reviewSuggestion, aiNameBtn } from './ai.js';
 import { cityInput, shopHelper } from '../place.js';
 
@@ -70,6 +70,7 @@ function setupZoom(stage) {
 
   function apply(anim) {
     const el = img(); if (!el) return;
+    if (z.s > 1.6) upgradeOnZoom();
     el.style.transition = anim ? 'transform .25s' : 'none';
     el.style.transform = z.s === 1 && !z.tx && !z.ty ? '' : `translate(${z.tx}px, ${z.ty}px) scale(${z.s})`;
   }
@@ -224,12 +225,18 @@ async function load(id) {
   img.addEventListener('load', () => c.zoom.refit());
   c.stage.prepend(img);
   c.zoom.reset();
+  c.shown = { id, kind: 'thumb' };
   thumbUrl(id).then(u => { if (u && c.id === id && !img.dataset.full) img.src = u; });
   if (seed) renderInfo(seed);
 
+  // 預覽圖與資料同時開始載入（不必等資料回來）
+  const pvP = previewBlob(id).catch(() => ({ missing: true }));
+  const itemP = api('get', { id });
+  showLarge(id, img, seed, pvP, itemP);
+
   let item;
   try {
-    item = await api('get', { id });
+    item = await itemP;
   } catch (e) {
     toast(e.message, 'err');
     return;
@@ -237,25 +244,74 @@ async function load(id) {
   if (c.id !== id) return;
   c.item = item;
   renderInfo(item);
+}
 
-  if (isImage(item.Mime_Type)) {
-    const loading = h('div.vload', '載入原圖…');
-    c.stage.appendChild(loading);
-    try {
-      const o = await originalBlob(id);
-      if (c.id !== id) return;
-      if (o.tooLarge) { loading.textContent = '原檔過大，請用下載開啟'; return; }
-      img.dataset.full = '1';
-      img.src = URL.createObjectURL(o.blob);
-      loading.remove();
-    } catch (e) {
-      loading.textContent = '原圖載入失敗（' + e.message + '）';
+/** 大圖：先顯示中尺寸預覽圖；原圖本來就小或沒有預覽圖時才載原圖；放大時再換原圖 */
+async function showLarge(id, img, seed, pvP, itemP) {
+  const c = current;
+  const setSrc = (url, kind) => { if (c.id !== id) return; img.dataset.full = '1'; img.src = url; c.shown = { id, kind }; };
+  const loading = h('div.vload', '載入中…');
+  const t = setTimeout(() => { if (c.id === id && !loading.isConnected) c.stage.appendChild(loading); }, 250);
+  const done = () => { clearTimeout(t); loading.remove(); };
+  try {
+    const pv = await pvP;
+    if (c.id !== id) return done();
+    if (pv.blob) {
+      setSrc(pv.url || (pv.url = URL.createObjectURL(pv.blob)), 'preview');
+      done(); preloadNeighbors(id);
+      return;
     }
-  } else {
-    const label = fileLabel(item.Mime_Type, item.Original_File_Name);
-    img.onerror = () => img.replaceWith(h('div.doc-ph', svg(ICONS.file), h('div', label)));
-    if (!img.src) thumbUrl(id).then(u => { if (!u) img.onerror(); });
+    const mime = seed?.Mime_Type || (await itemP.catch(() => ({}))).Mime_Type || '';
+    if (!isImage(mime)) {
+      done();
+      const label = fileLabel(mime, seed?.Original_File_Name);
+      img.onerror = () => img.replaceWith(h('div.doc-ph', svg(ICONS.file), h('div', label)));
+      if (!img.src) thumbUrl(id).then(u => { if (!u) img.onerror(); });
+      return;
+    }
+    loading.textContent = '載入原圖…';
+    await loadOriginal(id, img, loading);
+    clearTimeout(t);
+    preloadNeighbors(id);
+  } catch (e) {
+    loading.textContent = '圖片載入失敗（' + e.message + '）';
   }
+}
+
+async function loadOriginal(id, img, loading) {
+  const c = current;
+  const o = await originalBlob(id);
+  if (c.id !== id) return;
+  if (o.tooLarge) { if (loading) loading.textContent = '原檔過大，請用下載開啟'; return; }
+  img.dataset.full = '1';
+  img.src = o.url || (o.url = URL.createObjectURL(o.blob));
+  c.shown = { id, kind: 'original' };
+  loading?.remove();
+}
+
+/** 放大超過 1.6 倍：預覽圖換成原圖，細節更清楚 */
+function upgradeOnZoom() {
+  const c = current;
+  if (!c || !c.shown || c.shown.kind !== 'preview' || c.upgrading === c.id) return;
+  if (!isImage(c.item?.Mime_Type)) return;
+  const id = c.id;
+  c.upgrading = id;
+  const img = c.stage.querySelector('img');
+  const loading = h('div.vload', '載入原圖（更清晰）…');
+  c.stage.appendChild(loading);
+  loadOriginal(id, img, loading).catch(() => loading.remove()).finally(() => { if (c.upgrading === id) c.upgrading = null; });
+}
+
+/** 預先載入前後各一張：左右滑動時立即顯示 */
+function preloadNeighbors(id) {
+  const list = store.lastList || [];
+  const i = list.findIndex(x => x.ID === id);
+  [list[i + 1], list[i - 1]].filter(Boolean).forEach(x => {
+    previewBlob(x.ID).then(pv => {
+      if (!pv.blob && pv.useOriginal && isImage(x.Mime_Type)) originalBlob(x.ID).catch(() => {});
+    }).catch(() => {});
+    thumbUrl(x.ID);
+  });
 }
 
 function renderInfo(item) {

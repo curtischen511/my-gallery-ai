@@ -4,8 +4,8 @@
  */
 const APP = {
   NAME: 'My Gallery AI',
-  VERSION: '1.2.0',
-  SCHEMA_VERSION: 3,
+  VERSION: '1.3.0',
+  SCHEMA_VERSION: 4,
   ROOT_FOLDER: 'My_Gallery_AI',
   DB_NAME: 'My_Gallery_AI_DB',
   TZ: 'Asia/Taipei',
@@ -20,6 +20,7 @@ const APP = {
 
 const SYS_FOLDERS = {
   thumbs: '90_縮圖',
+  previews: '91_預覽',
   backup: '99_系統備份',
   recycle: '99_系統備份/回收',
 };
@@ -109,7 +110,7 @@ const SHEETS = {
     'AI_Analysis', 'Description', 'Notes', 'Status',
     'Extra', 'Field_Status', 'Mime_Type', 'Size', 'Width', 'Height', 'File_Hash', 'Upload_ID',
     'Travel_ID', 'AI_Status', 'Created_At', 'Updated_At', 'Version', 'Deleted_At',
-    'Group_ID', 'Group_Order',
+    'Group_ID', 'Group_Order', 'Preview_File_ID',
   ],
   // 組合：多張屬於同一份（例如同一份簡報的多頁），檔案放在同一個 Drive 子資料夾
   Groups: ['ID', 'Title', 'Category', 'Folder_ID', 'Created_At', 'Updated_At', 'Cover_Item_ID'],
