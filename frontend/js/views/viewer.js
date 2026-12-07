@@ -1,7 +1,7 @@
 // 大圖檢視：左右滑動、完整資訊、編輯、星級、最愛、下載、刪除
 import { h, svg, ICONS, sheet, toast, confirmDialog, stars, starInput, fmtDate, isImage, fileLabel, hasUnconfirmed } from '../ui.js';
 import { api } from '../api.js';
-import { store, catName, catSchema, ensureCategories, refreshHome } from '../store.js';
+import { store, catName, catSchema, ensureCategories, categoriesNow, refreshHome } from '../store.js';
 import { thumbUrl, originalBlob, previewBlob } from '../media.js';
 import { runAi, reviewSuggestion, aiNameBtn } from './ai.js';
 import { cityInput, shopHelper, areaFromAddress } from '../place.js';
@@ -533,7 +533,7 @@ export function openEditor(item) {
     } catch (e) { toast(e.message, 'err'); }
     finally { titleAi.disabled = false; titleAi.textContent = '✨ AI 依圖片取名'; }
   };
-  const catSel = h('select', store.categories.map(c => h('option', { value: c.id, selected: c.id === category }, c.name)));
+  const catSel = h('select', categoriesNow().map(c => h('option', { value: c.id, selected: c.id === category }, c.name)));
   const eventDate = inp(item.Event_Date, 'date');
   const country = inp(item.Country), city = cityInput(item.City), loc = inp(item.Location);
   const tags = inp(item.Tags ? item.Tags.split(',').join(', ') : '');

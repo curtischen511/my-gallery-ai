@@ -6,7 +6,7 @@ import { thumbUrl } from '../media.js';
 import { openViewer } from './viewer.js';
 import { cityInput, shopHelper, areaInput } from '../place.js';
 
-export async function renderRestaurants(view, query) {
+export async function renderRestaurants(view, query, ctx = {}) {
   const f = { city: query.get('city') || '', area: '', type: query.get('type') || '', q: '', sort: 'recent' };
   const search = h('input', { type: 'search', placeholder: '搜尋店名、餐點、地址', enterKeyHint: 'search' });
   search.addEventListener('keydown', e => { if (e.key === 'Enter') { f.q = search.value.trim(); load(); } });
@@ -88,10 +88,16 @@ export async function renderRestaurants(view, query) {
   }
 
   function load() {
-    const c = cached('restaurants', { city: f.city, area: f.area, type: f.type, q: f.q, sort: f.sort }, d => { if (view.isConnected) render(d); });
+    const c = cached('restaurants', { city: f.city, area: f.area, type: f.type, q: f.q, sort: f.sort },
+      d => { if (view.isConnected) render(d); }, { signal: ctx.signal });
     if (c.old) render(c.old);
     else grid.replaceChildren(h('div.load-more', h('span.spinner')));
-    c.fresh.catch(e => toast(e.message, 'err'));
+    c.fresh.catch(e => {
+      if (!view.isConnected) return;
+      if (c.old) toast('目前顯示的是上次的資料（' + e.message + '）', 'err');
+      else grid.replaceChildren(h('div.empty', e.message, h('div', { style: { marginTop: '12px' } },
+        h('button.btn', { on: { click: load } }, svg(ICONS.retry), '重試'))));
+    });
   }
 
   load();

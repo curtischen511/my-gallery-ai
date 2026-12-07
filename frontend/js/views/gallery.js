@@ -2,7 +2,7 @@ import { h, svg, ICONS, itemCard, listRow, sheet, toast, confirmDialog, CAT_EMOJ
 import { aiNameBtn } from './ai.js';
 import { api, cached } from '../api.js';
 import { CONFIG } from '../config.js';
-import { store, ensureCategories, catName } from '../store.js';
+import { store, ensureCategories, categoriesNow, catName } from '../store.js';
 import { openViewer } from './viewer.js';
 
 const SORTS = { newest: '最新', oldest: '最舊', rating: '最高星級', event: '事件日期' };
@@ -16,8 +16,9 @@ function colsFor(width, mode) {
   return mode === 'dense' ? (width < 600 ? 3 : base + 2) : base;
 }
 
-/** 由網址參數建立篩選 */
+/** 由網址參數建立篩選；從底部導覽進入圖庫（網址沒有條件）時沿用上次的篩選 */
 function filtersFromQuery(q, preset) {
+  if (!preset.favorite && ![...q.keys()].length && store.galleryState) return { ...store.galleryState };
   const f = { sort: q.get('sort') || 'newest', ...preset };
   if (q.get('cat')) f.category = q.get('cat');
   if (q.get('q')) f.q = q.get('q');
@@ -25,8 +26,9 @@ function filtersFromQuery(q, preset) {
   return f;
 }
 
-export async function renderGallery(view, query, { preset = {}, title } = {}) {
-  await ensureCategories().catch(() => {});
+export async function renderGallery(view, query, { preset = {}, title, ctx = {} } = {}) {
+  const signal = ctx.signal;
+  const scroller = document.getElementById('view');
   const f = filtersFromQuery(query, preset);
   let offset = 0, total = 0, loading = false, done = false;
   let items = [];
@@ -126,10 +128,10 @@ export async function renderGallery(view, query, { preset = {}, title } = {}) {
   async function moveSelected() {
     const picked = [...selected.values()];
     let groups = [];
-    try { groups = (await api('groups.list')).groups; } catch (e) { toast(e.message, 'err'); }
+    try { groups = (await api('groups.list', {}, { signal })).groups; } catch (e) { toast(e.message, 'err'); }
     const inGroup = new Set(picked.filter(x => x.Group_ID && x.Group_Count > 1).map(x => x.Group_ID));
     const target = h('select',
-      h('optgroup', { label: '移到分類' }, store.categories.map(c => h('option', { value: 'cat:' + c.id }, `${CAT_EMOJI[c.id] || ''} ${c.name}`))),
+      h('optgroup', { label: '移到分類' }, categoriesNow().map(c => h('option', { value: 'cat:' + c.id }, `${CAT_EMOJI[c.id] || ''} ${c.name}`))),
       h('optgroup', { label: '組合' },
         h('option', { value: 'new' }, '➕ 建立新組合'),
         h('option', { value: 'ungroup' }, '⤴ 移出組合（變回單張）'),
@@ -209,7 +211,7 @@ export async function renderGallery(view, query, { preset = {}, title } = {}) {
 
   async function checkUntitled() {
     try {
-      const d = await api('ai.untitled', f.category ? { category: f.category } : {});
+      const d = await api('ai.untitled', f.category ? { category: f.category } : {}, { signal });
       if (!view.isConnected) return;
       untitledBox.replaceChildren(d.count ? h('div.notice',
         h('div', h('b', `有 ${d.count} 張圖片的名稱只有檔名`),
@@ -221,7 +223,7 @@ export async function renderGallery(view, query, { preset = {}, title } = {}) {
   function renderCatChips() {
     catChips.replaceChildren(
       h('button.chip', { className: 'chip' + (!f.category ? ' on' : ''), on: { click: () => { delete f.category; reload(); } } }, '全部'),
-      ...store.categories.map(c => h('button.chip', {
+      ...categoriesNow().map(c => h('button.chip', {
         className: 'chip' + (f.category === c.id ? ' on' : ''),
         on: { click: () => { f.category = c.id; reload(); } },
       }, `${CAT_EMOJI[c.id] || ''} ${c.name}`)));
@@ -256,7 +258,7 @@ export async function renderGallery(view, query, { preset = {}, title } = {}) {
     if (pref.mode === 'list') list = results.appendChild(h('div.list'));
     else {
       // 整齊方格：每張同樣大小（正方形裁切），排版一致
-      const n = colsFor(results.clientWidth || view.clientWidth, pref.mode);
+      const n = colsFor(results.clientWidth || scroller.clientWidth, pref.mode);
       const el = results.appendChild(h('div.ugrid', { className: 'ugrid' + (pref.mode === 'dense' ? ' dense' : ''),
         style: { gridTemplateColumns: `repeat(${n}, minmax(0, 1fr))` } }));
       masonry = { n, add: card => el.appendChild(card) };
@@ -289,7 +291,7 @@ export async function renderGallery(view, query, { preset = {}, title } = {}) {
       const payload = { ...f, offset, limit: CONFIG.PAGE_SIZE, collapse: true };
       let r;
       if (offset === 0) {
-        const c = cached('list', payload);
+        const c = cached('list', payload, null, { signal });
         if (c.old && !items.length) {
           // 先顯示上次結果，再以最新資料取代
           c.old.items.forEach(it => { items.push(it); addItem(it); });
@@ -307,7 +309,7 @@ export async function renderGallery(view, query, { preset = {}, title } = {}) {
         }
         items = []; layout();
       } else {
-        r = await api('list', payload);
+        r = await api('list', payload, { signal });
       }
       total = r.total;
       r.items.forEach(it => { items.push(it); addItem(it); });
@@ -317,15 +319,18 @@ export async function renderGallery(view, query, { preset = {}, title } = {}) {
       if (!total) results.replaceChildren(h('div.empty', svg(ICONS.image), h('div', '沒有符合條件的收藏')));
       more.replaceChildren(done ? '' : h('button.btn', { on: { click: load } }, '載入更多'));
     } catch (e) {
+      if (!view.isConnected) return;
       more.replaceChildren(h('button.btn', { on: { click: load } }, svg(ICONS.retry), '重試'));
-      toast(e.message, 'err');
+      // 已顯示本機資料時不清空，只提示
+      toast(items.length ? '目前顯示的是上次的資料（' + e.message + '）' : e.message, 'err');
     } finally {
       loading = false;
     }
   }
 
   function reload() {
-    store.galleryState = { ...f };
+    if (!view.isConnected) return;
+    if (!preset.favorite) store.galleryState = { ...f };
     offset = 0; total = 0; done = false; items = [];
     search.value = f.q || '';
     renderCatChips(); renderActive();
@@ -339,7 +344,7 @@ export async function renderGallery(view, query, { preset = {}, title } = {}) {
 
   async function openFilters() {
     let facets = { countries: {}, cities: {}, tags: {}, eventYears: {} };
-    try { facets = await api('facets'); } catch (e) { toast(e.message, 'err'); }
+    try { facets = await api('facets', {}, { signal }); } catch (e) { toast(e.message, 'err'); }
     const t = { ...f, tags: [...(f.tags || [])] };
     const opts = (obj, cur, empty) => [h('option', { value: '' }, empty),
       ...Object.keys(obj).sort().map(k => h('option', { value: k, selected: cur === k }, `${k}（${obj[k]}）`))];
@@ -394,7 +399,7 @@ export async function renderGallery(view, query, { preset = {}, title } = {}) {
   }
 
   // 無限捲動
-  const sentinelObs = new IntersectionObserver(en => { if (en[0].isIntersecting) load(); }, { root: view, rootMargin: '800px' });
+  const sentinelObs = new IntersectionObserver(en => { if (en[0].isIntersecting) load(); }, { root: scroller, rootMargin: '800px' });
   sentinelObs.observe(more);
   const onResize = debounce(() => { if (masonry && colsFor(results.clientWidth, pref.mode) !== masonry.n) layout(); }, 200);
   window.addEventListener('resize', onResize);
@@ -407,7 +412,7 @@ export async function renderGallery(view, query, { preset = {}, title } = {}) {
     if (d._deleted || (preset.favorite && !d.Is_Favorite)) { items.splice(i, 1); total--; }
     else items[i] = d;
     countEl.textContent = `共 ${total} 筆`;
-    const y = view.scrollTop; layout(); view.scrollTop = y;
+    const y = scroller.scrollTop; layout(); scroller.scrollTop = y;
   };
   const onUploaded = () => { if (view.isConnected) reload(); };
   window.addEventListener('mg:item-changed', onChanged);
@@ -415,6 +420,8 @@ export async function renderGallery(view, query, { preset = {}, title } = {}) {
 
   renderModeSeg();
   reload();
+  // 第一次使用、本機還沒有分類資料：先用固定分類名稱，取得後補上
+  if (!store.categories.length) ensureCategories({ signal }).then(() => { if (view.isConnected) renderCatChips(); }).catch(() => {});
 
   return () => {
     sentinelObs.disconnect();

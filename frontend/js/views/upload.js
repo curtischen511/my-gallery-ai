@@ -1,19 +1,18 @@
 import { h, svg, ICONS, CAT_EMOJI, toast, starInput, confirmDialog } from '../ui.js';
 import { ACCEPT } from '../config.js';
-import { store, ensureCategories } from '../store.js';
+import { store, ensureCategories, categoriesNow } from '../store.js';
 import { enqueue, onQueueChange, retry, remove, clearDone, clearUnfinished, replaceFile, thumbBlob } from '../uploader.js';
 import { cityInput, shopHelper, areaInput } from '../place.js';
 import { openViewer } from './viewer.js';
 
 const LAST_CAT = 'mg_last_cat';
 
-export async function renderUpload(view, query) {
-  await ensureCategories().catch(() => {});
+export async function renderUpload(view, query, ctx = {}) {
   let category = query.get('cat') || localStorage.getItem(LAST_CAT) || 'photo';
   const meta = { rating: 0, favorite: false };
 
   const catPick = h('div.cat-pick', { role: 'radiogroup', 'aria-label': '收藏分類' });
-  const renderCats = () => catPick.replaceChildren(...store.categories.map(c => h('button', {
+  const renderCats = () => catPick.replaceChildren(...categoriesNow().map(c => h('button', {
     type: 'button', className: c.id === category ? 'on' : '', 'aria-pressed': c.id === category,
     on: { click: () => { category = c.id; localStorage.setItem(LAST_CAT, category); renderCats(); syncCat(); } },
   }, h('span.e', CAT_EMOJI[c.id]), c.name)));
@@ -133,6 +132,7 @@ export async function renderUpload(view, query) {
   }
   renderCats();
   syncCat();
+  if (!store.categories.length) ensureCategories({ signal: ctx.signal }).then(() => { if (view.isConnected) renderCats(); }).catch(() => {});
 
   view.append(
     h('section.section', h('div.section-head', h('h2', '1. 選擇分類')), catPick),

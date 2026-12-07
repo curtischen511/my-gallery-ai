@@ -1,14 +1,22 @@
 // 前端設定（皆非機密）
+
+// 測試版（GitHub Pages 的 /beta/ 子路徑）：使用獨立的本機資料庫與後端部署，不影響正式版的本機資料與上傳佇列
+export const IS_BETA = /\/beta\//.test(location.pathname);
+
+const PROD_API = 'https://script.google.com/macros/s/AKfycbwDcvpjdB9Fbu9MUykWDRBPdm2IwE4f9jRs-Z8X3dcJpcDhib0ATDGRIQndNoqjQvNK5w/exec';
+// V2.0 測試用的後端部署（同一份 Apps Script 程式與資料，不同的部署版本）。未設定時沿用正式網址。
+const BETA_API = '';
+
 export const CONFIG = {
-  API_URL: 'https://script.google.com/macros/s/AKfycbwDcvpjdB9Fbu9MUykWDRBPdm2IwE4f9jRs-Z8X3dcJpcDhib0ATDGRIQndNoqjQvNK5w/exec',
+  API_URL: IS_BETA && BETA_API ? BETA_API : PROD_API,
   GOOGLE_CLIENT_ID: '636781736646-n9j03hln04ij3uvtor46t533mf4n7m71.apps.googleusercontent.com',
+  IDB_NAME: IS_BETA ? 'my-gallery-ai-beta' : 'my-gallery-ai',
   PAGE_SIZE: 40,
   THUMB_MAX: 480,          // 縮圖長邊
   THUMB_QUALITY: 0.82,
   CHUNK_SIZE: 4 * 1024 * 1024,
   MAX_FILE_SIZE: 200 * 1024 * 1024,
 };
-
 export const ACCEPT = 'image/jpeg,image/png,image/webp,image/heic,image/heif,.jpg,.jpeg,.png,.webp,.heic,.pdf,.ppt,.pptx,application/pdf,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation';
 
 export function mimeOf(file) {

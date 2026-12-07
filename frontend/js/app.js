@@ -13,14 +13,16 @@ const titleEl = document.getElementById('pageTitle');
 const tabbar = document.getElementById('tabbar');
 let cleanup = null;
 let currentBase = null;
+let navSeq = 0;              // 每次導覽 +1：較舊的導覽完成時一律丟棄，不可寫入新頁面
+const scrollMem = new Map(); // 各頁面離開時的捲動位置
 
 const ROUTES = {
-  home: { title: 'My Gallery AI', render: (v) => renderHome(v) },
-  gallery: { title: '圖庫', render: (v, q) => renderGallery(v, q) },
-  upload: { title: '上傳收藏', render: (v, q) => renderUpload(v, q) },
-  favorites: { title: '我的最愛', render: (v, q) => renderGallery(v, q, { preset: { favorite: true }, title: '我的最愛' }) },
-  settings: { title: '設定', render: (v) => renderSettings(v) },
-  restaurants: { title: '美食餐廳', render: (v, q) => renderRestaurants(v, q), tab: 'gallery' },
+  home: { title: 'My Gallery AI', render: (v, q, ctx) => renderHome(v, ctx) },
+  gallery: { title: '圖庫', render: (v, q, ctx) => renderGallery(v, q, { ctx }) },
+  upload: { title: '上傳收藏', render: (v, q, ctx) => renderUpload(v, q, ctx) },
+  favorites: { title: '我的最愛', render: (v, q, ctx) => renderGallery(v, q, { preset: { favorite: true }, title: '我的最愛', ctx }) },
+  settings: { title: '設定', render: (v, q, ctx) => renderSettings(v, ctx) },
+  restaurants: { title: '美食餐廳', render: (v, q, ctx) => renderRestaurants(v, q, ctx), tab: 'gallery' },
 };
 
 function parseHash() {
@@ -35,36 +37,63 @@ async function route() {
 
   // 檢視器疊在目前頁面上
   if (parts[0] === 'item' && parts[1]) {
-    if (!currentBase) await renderBase('home', new URLSearchParams());
+    if (!currentBase) renderBase('home', new URLSearchParams());
     return showViewer(parts[1]);
   }
   closeViewerUI();
   const name = ROUTES[parts[0]] ? parts[0] : 'home';
   const key = name + '?' + query.toString();
-  if (currentBase === key && view.childElementCount) return; // 從檢視器返回：保留原頁面與捲動位置
-  await renderBase(name, query);
+  if (currentBase === key && view.firstElementChild?.isConnected) return; // 從檢視器返回：保留原頁面與捲動位置
+  renderBase(name, query);
 }
 
+/**
+ * 換頁：
+ * 1. 立即建立新的頁面容器並放進畫面（框架先出現，不等網路）
+ * 2. 舊頁面的請求全部取消（AbortController），舊頁面晚到的結果不會寫進新頁面
+ * 3. 每個頁面有自己的容器，頁面內以 page.isConnected 判斷自己是否仍在畫面上
+ */
 async function renderBase(name, query) {
-  if (typeof cleanup === 'function') cleanup();
-  cleanup = null;
-  currentBase = name + '?' + query.toString();
+  const seq = ++navSeq;
+  if (currentBase) scrollMem.set(currentBase, view.scrollTop);
+  if (typeof cleanup === 'function') { try { cleanup(); } catch (e) { console.error(e); } }
+  const ctl = new AbortController();
+  cleanup = () => ctl.abort();
+
+  const key = name + '?' + query.toString();
+  currentBase = key;
   tabbar.hidden = false;
-  view.replaceChildren();
+  const page = h('div.page');
+  view.replaceChildren(page);
   view.scrollTop = 0;
   titleEl.textContent = ROUTES[name].title;
   const tab = ROUTES[name].tab || name;
   tabbar.querySelectorAll('a').forEach(a => a.classList.toggle('active', a.dataset.tab === tab));
+
+  const savedY = scrollMem.get(key) || 0;
+  const restoreScroll = () => {
+    if (seq === navSeq && savedY && view.scrollTop === 0) view.scrollTop = savedY;
+  };
+  const ctx = { signal: ctl.signal, isCurrent: () => seq === navSeq };
   try {
-    cleanup = await ROUTES[name].render(view, query);
+    const p = ROUTES[name].render(page, query, ctx);
+    requestAnimationFrame(restoreScroll); // 有本機資料的頁面在第一個畫面就能回到原位置
+    const pageCleanup = await p;
+    if (seq !== navSeq) { if (typeof pageCleanup === 'function') pageCleanup(); return; }
+    cleanup = () => { ctl.abort(); if (typeof pageCleanup === 'function') pageCleanup(); };
+    restoreScroll();
   } catch (e) {
+    if (seq !== navSeq) return;
     console.error(e);
-    view.replaceChildren(h('div.empty', '發生錯誤：' + e.message));
+    page.replaceChildren(h('div.empty', '發生錯誤：' + e.message));
   }
 }
 
 function showLogin() {
   closeViewerUI();
+  navSeq++;
+  if (typeof cleanup === 'function') { try { cleanup(); } catch { /* ignore */ } }
+  cleanup = null;
   currentBase = null;
   tabbar.hidden = true;
   titleEl.textContent = '';

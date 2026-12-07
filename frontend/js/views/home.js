@@ -5,7 +5,7 @@ import { cached } from '../api.js';
 import { CONFIG } from '../config.js';
 import { openViewer } from './viewer.js';
 
-export async function renderHome(view) {
+export async function renderHome(view, ctx = {}) {
   const search = h('input', { type: 'search', placeholder: '搜尋標題、地點、標籤、店家…', enterKeyHint: 'search' });
   const goSearch = () => { location.hash = '#/gallery?q=' + encodeURIComponent(search.value.trim()); };
   search.addEventListener('keydown', e => { if (e.key === 'Enter') goSearch(); });
@@ -26,15 +26,18 @@ export async function renderHome(view) {
     shown = sig;
     body.replaceChildren(content(d));
   };
-  const c = homeCached(d => { if (view.isConnected) show(d); });
+  const c = homeCached(d => { if (view.isConnected) show(d); }, { signal: ctx.signal });
   const first = store.home || c.old;
   if (first) show(first);
   c.fresh.then(() => prefetchGallery()).catch(() => {});
   try {
     await c.fresh;
   } catch (e) {
-    if (!first) body.replaceChildren(h('div.empty', '無法載入：' + e.message));
-    toast(e.message, 'err');
+    if (!view.isConnected) return;
+    // 網路失敗：保留本機資料，只有完全沒有資料時才顯示錯誤
+    if (!first) body.replaceChildren(h('div.empty', '無法載入：' + e.message,
+      h('div', { style: { marginTop: '12px' } }, h('button.btn', { on: { click: () => location.reload() } }, '重試'))));
+    else toast('目前顯示的是上次的資料（' + e.message + '）', 'err');
   }
 }
 

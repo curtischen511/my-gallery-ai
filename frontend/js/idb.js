@@ -1,5 +1,6 @@
 // IndexedDB：縮圖快取、上傳佇列、待上傳原檔（以 ArrayBuffer 保存位元組，App 關閉後仍保留）
-const DB_NAME = 'my-gallery-ai';
+import { CONFIG } from './config.js';
+const DB_NAME = CONFIG.IDB_NAME;
 const VERSION = 3;
 let dbp;
 

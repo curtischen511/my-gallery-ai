@@ -4,7 +4,7 @@ import { logout } from '../auth.js';
 import { idb } from '../idb.js';
 import { store } from '../store.js';
 
-export async function renderSettings(view) {
+export async function renderSettings(view, ctx = {}) {
   const s = getSession();
   const pvRow = previewRow();
   const info = h('div.panel', h('div.panel-row', h('span.spinner')));
@@ -36,7 +36,7 @@ export async function renderSettings(view) {
   );
 
   try {
-    const st = await api('settings.get');
+    const st = await api('settings.get', {}, { signal: ctx.signal });
     info.replaceChildren(
       aiRow(st),
       row('Google Drive 資料夾', 'My_Gallery_AI', h('a.btn.sm', { href: st.driveFolderUrl, target: '_blank', rel: 'noopener' }, svg(ICONS.drive), '開啟')),
