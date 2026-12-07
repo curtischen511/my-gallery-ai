@@ -5,7 +5,7 @@ import * as data from '../data.js';
 import { store, catName, catSchema, ensureCategories, categoriesNow, refreshHome } from '../store.js';
 import { thumbUrl, originalBlob, previewBlob } from '../media.js';
 import { runAi, reviewSuggestion, aiNameBtn } from './ai.js';
-import { cityInput, shopHelper, areaFromAddress } from '../place.js';
+import { cityInput, shopHelper, areaFromAddress, rememberCity } from '../place.js';
 
 let current = null; // { el, id, item, cleanup }
 
@@ -595,6 +595,7 @@ export function openEditor(item) {
     const w = wraps[key];
     if (w) { w.classList.remove('unconfirmed'); const c = w.querySelector('label.hint input'); if (c) c.checked = false; }
   };
+  city.addEventListener('change', () => { confirmField('City'); rememberCity(city.value); }); // 親自點選縣市 = 已確認
   catSel.onchange = () => { category = catSel.value; renderExtra(); };
   renderExtra();
 
@@ -603,7 +604,8 @@ export function openEditor(item) {
     h('div.field', h('label', '標題'), title, titleAi),
     h('div.field-row', field('分類', catSel), field('事件／拍攝日期', eventDate, 'Event_Date')),
     field('喜好星級', starInput(rating, v => { rating = v; })),
-    h('div.field-row', field('國家', country, 'Country'), (wraps.City = field('縣市', city, 'City'))),
+    (wraps.City = field('縣市', city, 'City')),
+    field('國家', country, 'Country'),
     field('地點／地址', loc, 'Location'),
     extraBox,
     field('標籤（以逗號分隔）', tags),

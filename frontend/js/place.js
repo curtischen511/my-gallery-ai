@@ -1,9 +1,9 @@
-// 縣市下拉（可選也可自行輸入）、店名建議（來自已收藏的餐廳）、店家地址查詢（Gemini + Google 搜尋）
+// 縣市／區域按鈕選擇、店名建議（來自已收藏的餐廳）、店家地址查詢（Gemini + Google 搜尋）
 import { h, toast } from './ui.js';
 import { api } from './api.js';
 import * as data from './data.js';
 
-import { TW_CITIES, areaFromAddress } from './geo.js';
+import { TW_CITIES, areaFromAddress, normCity } from './geo.js';
 export { TW_CITIES, areaFromAddress };
 
 function datalist(id) {
@@ -12,25 +12,106 @@ function datalist(id) {
   return dl;
 }
 
-/** 縣市欄位：點一下出現 22 縣市清單，也可以直接輸入其他城市（例：東京） */
-export function cityInput(value = '', placeholder = '選擇或輸入縣市') {
-  const dl = datalist('dl-cities');
-  if (!dl.children.length) dl.append(...TW_CITIES.map(c => h('option', { value: c })));
-  return h('input', { type: 'text', value: value || '', placeholder, list: 'dl-cities', autocomplete: 'off' });
+/* ---------- 縣市／區域：點按鈕選擇 ---------- */
+const RECENT_CITIES = 'mg_recent_cities';
+const COMMON_CITIES = ['台北市', '新北市', '桃園市', '新竹市', '台中市', '台南市', '高雄市'];
+
+/** 記住最近用過的縣市（上傳、儲存時呼叫），之後排在最前面 */
+export function rememberCity(c) {
+  c = normCity(c);
+  if (!c) return;
+  const list = [c, ...recentCities().filter(x => x !== c)].slice(0, 6);
+  localStorage.setItem(RECENT_CITIES, JSON.stringify(list));
+}
+function recentCities() {
+  try { return JSON.parse(localStorage.getItem(RECENT_CITIES)) || []; } catch { return []; }
+}
+/** 收藏裡出現最多次的縣市 */
+function usedCities() {
+  const n = {};
+  try { data.restaurants({}).restaurants.forEach(r => { if (r.city) n[r.city] = (n[r.city] || 0) + r.count; }); } catch { /* 資料庫還沒準備好 */ }
+  return Object.keys(n).sort((a, b) => n[b] - n[a]);
+}
+/** replaceChildren，但略過 null／false（條件式顯示用） */
+export const fill = (el, ...c) => el.replaceChildren(...c.flat(Infinity).filter(x => x != null && x !== false));
+const uniq = a => [...new Set(a.filter(Boolean))];
+
+/**
+ * 縣市選擇：最近用過／常用的縣市直接點，「更多縣市」展開全部 22 縣市，「海外／其他」可自行輸入（例：東京）。
+ * 回傳的元素有 .value（讀寫皆可，與一般 input 相同），選擇改變時發出 change 事件。
+ */
+export function cityInput(value = '') {
+  const wrap = h('div.pick');
+  let cur = '', other = false, expanded = false;
+  const otherIn = h('input', { type: 'text', placeholder: '輸入城市，例：東京、首爾', autocomplete: 'off' });
+  otherIn.addEventListener('input', () => wrap.dispatchEvent(new Event('change')));
+  const set = v => {
+    v = normCity(v);
+    if (!v) { cur = ''; other = false; }
+    else if (TW_CITIES.includes(v)) { cur = v; other = false; }
+    else { cur = ''; other = true; otherIn.value = v; }
+  };
+  const choose = v => { set(v); render(); wrap.dispatchEvent(new Event('change')); };
+  const render = () => {
+    const top = uniq([...recentCities(), ...usedCities(), ...COMMON_CITIES]).filter(c => TW_CITIES.includes(c)).slice(0, 7);
+    const list = expanded ? TW_CITIES : uniq([...top, cur]);
+    fill(wrap, 
+      h('div.pick-chips',
+        list.map(c => h('button.chip', { type: 'button', className: 'chip' + (c === cur ? ' on' : ''),
+          on: { click: () => choose(c === cur ? '' : c) } }, c)),
+        h('button.chip.ghost', { type: 'button', on: { click: () => { expanded = !expanded; render(); } } },
+          expanded ? '收合' : '更多縣市…'),
+        h('button.chip', { type: 'button', className: 'chip ghost' + (other ? ' on' : ''),
+          on: { click: () => { other = !other; if (other) cur = ''; else otherIn.value = ''; render(); wrap.dispatchEvent(new Event('change'));
+            if (other) otherIn.focus(); } } }, '🌏 海外／其他')),
+      other ? otherIn : null);
+  };
+  Object.defineProperty(wrap, 'value', {
+    get: () => (other ? otherIn.value.trim() : cur),
+    set: v => { set(v); render(); },
+  });
+  set(value);
+  render();
+  // 本機資料庫準備好後，「常用縣市」才算得出來
+  data.ready().then(() => { if (!expanded) render(); }).catch(() => {});
+  return wrap;
 }
 
-/** 區域欄位：建議清單來自已收藏餐廳（依縣市） */
+/**
+ * 區域選擇：列出所選縣市內已收藏過的區域（例：大園、青埔），也可以按「＋ 其他」自行輸入。
+ * 回傳的元素有 .value 與 .refresh()（縣市改變時呼叫）。
+ */
 export function areaInput(value = '', getCity) {
-  const dl = datalist('dl-areas');
-  const input = h('input', { type: 'text', value: value || '', placeholder: '例：青埔、八德（選填）', list: 'dl-areas', autocomplete: 'off' });
-  input.addEventListener('focus', () => {
-    loadShops().then(list => {
-      const city = (getCity?.() || '').replace(/臺/g, '台');
-      const set = new Set(list.filter(r => r.area && (!city || r.city.startsWith(city.slice(0, 2)))).map(r => r.area));
-      dl.replaceChildren(...[...set].map(a => h('option', { value: a })));
-    });
+  const wrap = h('div.pick');
+  let cur = String(value || '').trim(), adding = false;
+  const addIn = h('input', { type: 'text', placeholder: '輸入區域，例：中壢、西屯', autocomplete: 'off' });
+  addIn.addEventListener('input', () => wrap.dispatchEvent(new Event('change')));
+  const render = () => {
+    const city = normCity(getCity?.() || '');
+    const n = {};
+    try {
+      data.restaurants({}).restaurants.forEach(r => {
+        if (r.area && (!city || r.city === city)) n[r.area] = (n[r.area] || 0) + r.count;
+      });
+    } catch { /* 資料庫還沒準備好 */ }
+    const list = uniq([...Object.keys(n).sort((a, b) => n[b] - n[a]), cur]);
+    fill(wrap, 
+      h('div.pick-chips',
+        list.map(a => h('button.chip', { type: 'button', className: 'chip' + (a === cur && !adding ? ' on' : ''),
+          on: { click: () => { cur = a === cur ? '' : a; adding = false; render(); wrap.dispatchEvent(new Event('change')); } } }, a)),
+        h('button.chip', { type: 'button', className: 'chip ghost' + (adding ? ' on' : ''),
+          on: { click: () => { adding = !adding; addIn.value = ''; render(); if (adding) addIn.focus(); } } }, '＋ 其他')),
+      adding ? addIn : null,
+      !list.length && !adding ? h('div.hint', city ? `${city}還沒有收藏過的區域，可按「＋ 其他」輸入，或留空` : '先選縣市，會列出收藏過的區域（選填）') : null);
+  };
+  Object.defineProperty(wrap, 'value', {
+    get: () => (adding ? addIn.value.trim() : cur),
+    set: v => { cur = String(v || '').trim(); adding = false; render(); },
   });
-  return input;
+  wrap.refresh = render;
+  render();
+  data.ready().then(render).catch(() => {});
+  return wrap;
 }
 
 /* ---------- 已收藏的餐廳（店名建議） ---------- */

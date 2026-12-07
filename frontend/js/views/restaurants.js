@@ -152,6 +152,7 @@ function rename(r, parent) {
   let mapUrl = '';
   addr.addEventListener('input', () => { mapUrl = ''; });
   const area = areaInput(r.area, () => city.value.trim());
+  city.addEventListener('change', () => area.refresh());
   const helper = shopHelper(name, {
     getCity: () => city.value.trim(),
     onPick: p => {
@@ -163,7 +164,8 @@ function rename(r, parent) {
   const s = sheet(r.unknown ? '設定店名' : '修改店名／地址', h('div.form',
     h('p.muted', { style: { margin: 0, fontSize: '13px' } }, `會套用到這張卡片的 ${r.count} 張照片。輸入已存在的店名可合併成同一張卡。`),
     h('div.field', h('label', '店名'), name, helper),
-    h('div.field-row', h('div.field', h('label', '縣市'), city), h('div.field', h('label', '區域'), area)),
+    h('div.field', h('label', '縣市'), city),
+    h('div.field', h('label', '區域'), area),
     h('div.field', h('label', '地址'), addr)),
   [h('button.btn', { on: { click: () => s.close() } }, '取消'), btn]);
   btn.onclick = async () => {

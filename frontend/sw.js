@@ -3,7 +3,7 @@
 // API 與 Google 登入不經快取；縮圖由 IndexedDB 負責。
 // 正式版與 /beta/ 測試版在同一網域：快取名稱加上各自的前綴，啟用新版時只清除自己的舊快取
 const PREFIX = /\/beta\/$/.test(new URL(self.registration.scope).pathname) ? 'mgb-' : 'mg-';
-const VERSION = PREFIX + 'v2.0.0-a3'; // 與 js/config.js 的 APP_VERSION 一起改
+const VERSION = PREFIX + 'v2.0.0-b1'; // 與 js/config.js 的 APP_VERSION 一起改
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/api.js', 'js/auth.js', 'js/config.js', 'js/idb.js', 'js/media.js', 'js/store.js',
