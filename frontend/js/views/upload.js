@@ -1,7 +1,7 @@
-import { h, svg, ICONS, CAT_EMOJI, toast, starInput } from '../ui.js';
+import { h, svg, ICONS, CAT_EMOJI, toast, starInput, confirmDialog } from '../ui.js';
 import { ACCEPT } from '../config.js';
 import { store, ensureCategories } from '../store.js';
-import { enqueue, onQueueChange, retry, remove, clearDone, replaceFile, thumbBlob } from '../uploader.js';
+import { enqueue, onQueueChange, retry, remove, clearDone, clearUnfinished, replaceFile, thumbBlob } from '../uploader.js';
 import { cityInput, shopHelper } from '../place.js';
 import { openViewer } from './viewer.js';
 
@@ -108,8 +108,13 @@ export async function renderUpload(view, query) {
       h('div.muted', { style: { fontSize: '12px' } }, '未填日期時，會自動讀取照片的拍攝日期。')));
 
   const queueBox = h('div.list');
+  const clearBadBtn = h('button.link', { on: { click: async () => {
+    const ok = await confirmDialog('清除未完成的上傳？', '卡住、失敗、找不到原檔的項目都會移除（已上傳成功的不受影響），之後可以重新選擇圖片上傳。', { okText: '清除', danger: true });
+    if (ok) clearUnfinished();
+  } } }, '清除未完成');
   const queueHead = h('div.section-head', h('h2', '上傳進度'),
-    h('button.link', { on: { click: () => clearDone() } }, '清除已完成'));
+    h('div', { style: { display: 'flex', gap: '14px' } }, clearBadBtn,
+      h('button.link', { on: { click: () => clearDone() } }, '清除已完成')));
 
   const foodSection = h('section.section', h('div.section-head', h('h2', '🍜 店家資訊')), foodBox);
   function syncCat() {
@@ -133,6 +138,7 @@ export async function renderUpload(view, query) {
 
   const off = onQueueChange(items => {
     queueHead.hidden = !items.length;
+    clearBadBtn.hidden = !items.some(i => i.state !== 'done');
     queueBox.replaceChildren(...items.slice().reverse().map(qItem));
   });
 
@@ -151,8 +157,9 @@ const STATE_TEXT = {
 function qItem(it) {
   const tb = thumbBlob(it);
   // 沒有縮圖（HEIC、PPT 等）時顯示圖示，避免出現破圖的「?」
-  const thumb = tb ? h('img.qthumb', { alt: '', src: URL.createObjectURL(tb) })
-    : h('div.qthumb.qph', it.mime && it.mime.startsWith('image/') ? '🖼️' : '📄');
+  const ph = () => h('div.qthumb.qph', it.mime && it.mime.startsWith('image/') ? '🖼️' : '📄');
+  const thumb = tb ? h('img.qthumb', { alt: '', src: URL.createObjectURL(tb) }) : ph();
+  if (tb) thumb.onerror = () => thumb.replaceWith(ph());
   const pct = Math.round((it.progress || 0) * 100);
   const cls = it.state === 'error' || it.state === 'duplicate' ? 'err' : it.state === 'done' ? 'ok' : '';
   let status = it.state === 'uploading' ? `上傳中 ${pct}%` : (it.error || STATE_TEXT[it.state]);
@@ -174,7 +181,7 @@ function qItem(it) {
   if (it.state === 'done' && it.item) {
     actions.push(h('button.btn.sm', { on: { click: () => openViewer(it.item.ID) } }, '查看／編輯'));
   }
-  if (['error', 'duplicate', 'done'].includes(it.state)) {
+  if (it.state !== 'preparing') {
     actions.push(h('button.icon-btn', { 'aria-label': '移除', on: { click: () => remove(it.uploadId) } }, svg(ICONS.close)));
   }
   return h('div.q-item',

@@ -7,20 +7,38 @@ import { sha256, blobToBase64, exifDate, makeImageThumb, makePdfThumb, primeThum
 const listeners = new Set();
 let running = false;
 let items = [];            // 記憶體中的佇列快照（不含原檔位元組）
+const removed = new Set(); // 使用者已移除：上傳中的流程不要再把它寫回來
 const mem = new Map();     // uploadId → ArrayBuffer（本次開啟 App 期間的原檔，免重讀 IndexedDB）
 
 export const LOST_FILE_MSG = '手機已清除這張圖片的暫存檔，請按「重新選擇」再選一次同一張圖片';
+
+/** iOS 讀取已被清除的暫存檔時可能永遠不回應：逾時就視為遺失 */
+function readWithTimeout(blob, ms = 8000) {
+  return Promise.race([
+    blob.arrayBuffer(),
+    new Promise((_, reject) => setTimeout(() => {
+      const e = new Error('file read timeout'); e.name = 'NotFoundError'; reject(e);
+    }, ms)),
+  ]);
+}
 
 export function onQueueChange(fn) { listeners.add(fn); fn(items); return () => listeners.delete(fn); }
 const emit = () => listeners.forEach(fn => fn(items));
 
 export async function loadQueue() {
   items = (await idb.all('queue')).sort((a, b) => a.createdAt - b.createdAt);
-  // 舊版佇列（只存 File 參照）：檢查檔案是否還讀得到
+  emit();
+  // 舊版佇列（只存 File 參照）：檢查檔案是否還讀得到（同時檢查，每張最多等 8 秒）
+  await Promise.all(items.filter(it => it.file && !it.hasData && it.state !== 'done').map(async it => {
+    try { await storeData(it, await readWithTimeout(it.file)); delete it.file; }
+    catch { markLost(it); }
+    await save(it).catch(() => {});
+  }));
+  // 沒有原檔、也不是新版存法的未完成項目 → 視為遺失
   for (const it of items) {
-    if (it.file && !it.hasData && it.state !== 'done') {
-      try { await storeData(it, await it.file.arrayBuffer()); delete it.file; await save(it); }
-      catch { markLost(it); await save(it); }
+    if (!['done', 'duplicate', 'error'].includes(it.state) && !it.hasData && !it.file && !mem.has(it.uploadId)) {
+      const buf = await idb.get('files', it.uploadId).catch(() => null);
+      if (!buf) { markLost(it); await save(it).catch(() => {}); }
     }
   }
   emit();
@@ -28,6 +46,7 @@ export async function loadQueue() {
 }
 
 async function save(it) {
+  if (removed.has(it.uploadId)) return;
   await idb.put('queue', it);
   const i = items.findIndex(x => x.uploadId === it.uploadId);
   if (i >= 0) items[i] = it; else items.push(it);
@@ -45,7 +64,7 @@ async function getData(it) {
   if (mem.has(it.uploadId)) return mem.get(it.uploadId);
   const buf = await idb.get('files', it.uploadId).catch(() => null);
   if (buf) { mem.set(it.uploadId, buf); return buf; }
-  if (it.file) return it.file.arrayBuffer(); // 舊版
+  if (it.file) return readWithTimeout(it.file); // 舊版
   return null;
 }
 
@@ -142,9 +161,17 @@ export async function retry(uploadId, opts = {}) {
 }
 
 export async function remove(uploadId) {
+  removed.add(uploadId);
   await idb.del('queue', uploadId);
   await dropData(uploadId);
   items = items.filter(i => i.uploadId !== uploadId);
+  emit();
+}
+
+/** 清除所有未完成（卡住、失敗、遺失）的項目 */
+export async function clearUnfinished() {
+  for (const it of items.filter(i => i.state !== 'done')) { removed.add(it.uploadId); await idb.del('queue', it.uploadId); await dropData(it.uploadId); }
+  items = items.filter(i => i.state === 'done');
   emit();
 }
 

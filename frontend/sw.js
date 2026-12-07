@@ -1,6 +1,6 @@
 // Service Worker：App Shell 快取（網路優先，離線時使用快取）。
 // API 與 Google 登入不經快取；縮圖由 IndexedDB 負責。
-const VERSION = 'mg-v1.3.0';
+const VERSION = 'mg-v1.3.1';
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/api.js', 'js/auth.js', 'js/config.js', 'js/idb.js', 'js/media.js', 'js/store.js',
