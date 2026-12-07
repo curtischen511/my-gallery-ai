@@ -11,10 +11,11 @@ permissions:
   pages: write
   id-token: write
 concurrency: { group: pages, cancel-in-progress: true }
+# 打包與部署分成兩個 job（GitHub 官方範例寫法）：
+# 同一個 job 上傳後立刻部署，偶爾會出現「No artifacts named github-pages」而失敗
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
-    environment: { name: github-pages, url: '${{ steps.d.outputs.page_url }}' }
     steps:
       - uses: actions/checkout@v4
         with: { ref: main, path: main }
@@ -35,5 +36,10 @@ jobs:
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with: { path: site }
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: { name: github-pages, url: '${{ steps.d.outputs.page_url }}' }
+    steps:
       - id: d
         uses: actions/deploy-pages@v4
