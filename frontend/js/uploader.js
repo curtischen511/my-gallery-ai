@@ -22,10 +22,19 @@ function readWithTimeout(blob, ms = 8000) {
   ]);
 }
 
+let readyResolve;
+/** 第一次從 IndexedDB 載入佇列完成（草稿對帳必須等佇列載入後才進行，否則會誤判為「不在佇列」） */
+export const queueReady = new Promise(r => { readyResolve = r; });
+
 export function onQueueChange(fn) { listeners.add(fn); fn(items); return () => listeners.delete(fn); }
 const emit = () => listeners.forEach(fn => fn(items));
 
 export async function loadQueue() {
+  try { await loadQueueInner(); }
+  finally { readyResolve(); } // 載入失敗也要放行，否則送出對帳與完成判定會永遠等待
+  if (items.some(i => i.state !== 'done')) processQueue();
+}
+async function loadQueueInner() {
   items = (await idb.all('queue')).sort((a, b) => a.createdAt - b.createdAt);
   emit();
   // 舊版佇列（只存 File 參照）：檢查檔案是否還讀得到（同時檢查，每張最多等 8 秒）
@@ -42,7 +51,6 @@ export async function loadQueue() {
     }
   }
   emit();
-  if (items.some(i => i.state !== 'done')) processQueue();
 }
 
 async function save(it) {
@@ -117,37 +125,60 @@ export const thumbBlob = it => it.thumbBuf ? new Blob([it.thumbBuf], { type: it.
   : (it.thumb instanceof Blob ? it.thumb : null);
 
 /**
- * 加入佇列。opts.group = { title } 時，這批檔案會合併成同一組（同一個 Drive 子資料夾）。
+ * 加入佇列。opts.group = { id?, title } 時，這批檔案會合併成同一組（同一個 Drive 子資料夾）。
+ * 分次加入同一組時（V2.0-B4 逐張送出）傳 opts.group.id、opts.groupOrder、opts.groupSize。
+ * opts.batchId：第 ⑤ 步顯示用；opts.draftId：對應的草稿照片（重開 App 時對帳，避免重複送出）。
+ * 回傳與 files 對齊的 [{ it, persisted }]：persisted = 佇列資料與原檔位元組都已確實寫入 IndexedDB。
+ * 佇列資料無法寫入（例如空間不足）時，該張回傳 { it: null, persisted: false }，不會加入佇列。
  */
 export async function enqueue(files, category, meta = {}, opts = {}) {
-  const added = [];
-  const group = opts.group && files.length > 1
-    ? { id: 'S' + crypto.randomUUID().replace(/-/g, '').slice(0, 16), title: opts.group.title || '' } : null;
+  const results = [];
+  const groupSize = opts.groupSize || files.length;
+  const group = opts.group && groupSize > 1
+    ? { id: opts.group.id || 'S' + crypto.randomUUID().replace(/-/g, '').slice(0, 16), title: opts.group.title || '' } : null;
   let order = 0;
   for (const file of files) {
     const mime = mimeOf(file);
     const it = {
       uploadId: 'U' + crypto.randomUUID().replace(/-/g, ''),
       name: file.name || 'photo.jpg', mime, size: file.size, category,
-      meta: { ...meta }, ai: !!opts.ai, state: 'preparing', progress: 0, error: '', createdAt: Date.now() + added.length,
-      batchId: opts.batchId || '',
+      meta: { ...meta }, ai: !!opts.ai, state: 'preparing', progress: 0, error: '', createdAt: Date.now() + results.length,
+      batchId: opts.batchId || '', draftId: opts.draftId || '',
     };
-    if (group) { it.group = group; it.groupOrder = ++order; it.groupSize = files.length; }
-    if (file.size > CONFIG.MAX_FILE_SIZE) { it.state = 'error'; it.error = '檔案超過 200MB'; await save(it); continue; }
-    await save(it);
+    if (group) { it.group = group; it.groupOrder = opts.groupOrder || ++order; it.groupSize = groupSize; }
     try {
-      await prepare(it, file);
-      it.state = 'pending';
+      if (file.size > CONFIG.MAX_FILE_SIZE) {
+        it.state = 'error'; it.error = '檔案超過 200MB'; it.rejected = true;
+        await save(it); results.push({ it, persisted: false }); continue;
+      }
+      await save(it);
+      try {
+        await prepare(it, file);
+        it.state = 'pending';
+      } catch (e) {
+        if (isLostError(e)) markLost(it);
+        else { it.state = 'error'; it.error = '檔案讀取失敗：' + (e.message || e.name); }
+      }
+      await save(it);
+      results.push({ it, persisted: !!it.hasData && !it.volatile && !it.lost });
     } catch (e) {
-      if (isLostError(e)) markLost(it);
-      else { it.state = 'error'; it.error = '檔案讀取失敗：' + (e.message || e.name); }
+      // 佇列本身寫不進 IndexedDB：不留下半套的項目，交給呼叫端保留原始照片
+      console.warn('加入佇列失敗', e);
+      await remove(it.uploadId).catch(() => {});
+      removed.delete(it.uploadId);
+      results.push({ it: null, persisted: false, error: e });
     }
-    await save(it);
-    added.push(it);
   }
   processQueue();
-  return added;
+  return results;
 }
+
+/** 目前佇列（唯讀快照） */
+export const queueItems = () => items;
+/** 這次開啟 App 期間，原檔位元組是否還在記憶體（只存在記憶體的項目關閉 App 後會遺失） */
+export const inMemory = uploadId => mem.has(uploadId);
+/** 佇列項目已安全：已上傳完成，或原檔已確實存進手機 */
+export const isSafe = it => !!it && (it.state === 'done' || (!!it.hasData && !it.volatile && !it.lost));
 
 /** 暫存檔遺失後，讓使用者重新選擇同一張圖片 */
 export async function replaceFile(uploadId, file) {
@@ -211,7 +242,7 @@ export async function processQueue() {
 }
 
 async function uploadOne(it) {
-  it.state = 'uploading'; it.error = '';
+  it.state = 'uploading'; it.error = ''; it.unregistered = false;
   await save(it);
   try {
     let data;
@@ -232,6 +263,8 @@ async function uploadOne(it) {
       return save(it);
     }
     it.itemId = begin.itemId;
+    // 依後端實際狀態判斷原檔是否已在雲端（重傳時不可沿用上次的判斷，避免誤顯示「登記資料中」）
+    it.fileUploaded = begin.status === 'file_uploaded' || begin.status === 'registered';
     if (begin.status !== 'registered') {
       let offset = begin.offset || 0;
       const chunk = begin.chunkSize || CONFIG.CHUNK_SIZE;
@@ -300,6 +333,19 @@ async function uploadOne(it) {
 }
 
 /** AI：單張直接分析；同一組等全部傳完，只分析第一張，再把結果帶入同組其他張 */
+/**
+ * 逐張送出時，有照片沒能加入（放回草稿或找不到）：把這一組的張數改成實際加入的張數，
+ * 否則「整組完成才 AI」會永遠等不到缺少的成員（V2.0-B4.1，C 複審 N2）
+ */
+export async function resizeGroup(groupId, n) {
+  const members = items.filter(x => x.group && x.group.id === groupId);
+  if (!members.length) return;
+  for (const m of members) if (m.groupSize !== n) { m.groupSize = n; await save(m).catch(() => {}); }
+  emit();
+  const done = members.find(x => x.state === 'done' && x.item);
+  if (done && done.ai) await runAiAfter(done);
+}
+
 async function runAiAfter(it) {
   if (!it.ai || !it.item) return;
   if (!it.group) {

@@ -435,17 +435,23 @@ function applied(updated) {
   store.home = null;
 }
 
-async function save(fields) {
+/**
+ * 儲存欄位。base：要修改的收藏（編輯器傳入）；省略時為檢視器目前顯示的那張。
+ * 檢視器沒開（例如從上傳完成畫面直接編輯）也能儲存；檢視器正顯示同一張時一併更新畫面。
+ */
+async function save(fields, base) {
   const c = current;
-  const item = c.item;
+  const item = (base && c?.id === base.ID ? c.item : base) || c?.item;
   if (!item) return;
-  try {
-    const updated = await api('update', { id: item.ID, version: item.Version, fields });
-    if (c.id !== item.ID) return;
-    c.item = updated;
-    renderInfo(updated);
+  const showing = () => c && c === current && c.id === item.ID;
+  const shown = updated => {
+    if (showing()) { c.item = updated; renderInfo(updated); }
     syncLists(updated);
     store.home = null;
+  };
+  try {
+    const updated = await api('update', { id: item.ID, version: item.Version, fields });
+    shown(updated);
     return updated;
   } catch (e) {
     if (e.code === 'CONFLICT') {
@@ -454,10 +460,10 @@ async function save(fields) {
         '這筆收藏剛在其他裝置被修改。要以您目前的修改覆蓋嗎？選「取消」會載入最新版本。', { okText: '覆蓋' });
       if (ok) {
         const updated = await api('update', { id: item.ID, fields, force: true });
-        c.item = updated; renderInfo(updated); syncLists(updated);
+        shown(updated);
         return updated;
       }
-      if (latest) { c.item = latest; renderInfo(latest); syncLists(latest); }
+      if (latest) shown(latest);
     } else toast(e.message, 'err');
   }
 }
@@ -630,7 +636,7 @@ export function openEditor(item) {
       Extra: extra, Field_Status: fs,
     };
     if (item.Status === 'pending_review' && !Object.values(fs).includes('unconfirmed')) fields.Status = 'active';
-    const updated = current ? await save(fields) : null;
+    const updated = await save(fields, item);
     saveBtn.disabled = false;
     if (updated) {
       s.close();

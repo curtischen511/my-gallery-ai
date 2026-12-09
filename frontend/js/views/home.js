@@ -1,6 +1,7 @@
 import { h, svg, ICONS, CAT_EMOJI, itemCard, toast, confirmDialog } from '../ui.js';
 import { store, catName } from '../store.js';
 import { draftSummary, discardDraft } from '../draft.js';
+import { onQueueChange } from '../uploader.js';
 import * as data from '../data.js';
 import { thumbUrl } from '../media.js';
 import { openViewer } from './viewer.js';
@@ -12,12 +13,14 @@ export async function renderHome(view, ctx = {}) {
 
   const body = h('div', skeleton());
   const draftBox = h('div');
+  const pendingBox = h('div');
   view.append(
     h('form.searchbar', { role: 'search', on: { submit: e => { e.preventDefault(); goSearch(); } } },
       svg(ICONS.search), search),
     h('div.quick-upload',
       h('a.btn.primary', { href: '#/upload?camera=1' }, svg(ICONS.camera), '拍照收藏'),
-      h('a.btn', { href: '#/upload' }, svg(ICONS.image), '選擇圖片')),
+      h('a.btn', { href: '#/upload?pick=1' }, svg(ICONS.image), '選擇圖片')),
+    pendingBox,
     draftBox,
     body);
   showDraft(draftBox); // 本機 IndexedDB，不等網路
@@ -43,12 +46,26 @@ export async function renderHome(view, ctx = {}) {
   };
   window.addEventListener('mg:data', onData);
   window.addEventListener('mg:sync-status', onStatus);
+  // D-A：上傳佇列中「待完成登記」與失敗的照片，在首頁提醒並提供入口
+  const offQueue = onQueueChange(items => showPending(pendingBox, items));
   await data.ready();
   refresh();
   return () => {
     window.removeEventListener('mg:data', onData);
     window.removeEventListener('mg:sync-status', onStatus);
+    offQueue();
   };
+}
+
+/** 上傳未完成的照片：待完成登記（圖片已在雲端、資料未登記）與上傳失敗 */
+function showPending(box, items) {
+  const unreg = items.filter(i => i.unregistered && i.state !== 'done').length;
+  const failed = items.filter(i => !i.unregistered && i.state === 'error').length;
+  if (!unreg && !failed) return box.replaceChildren();
+  const text = [unreg ? `${unreg} 張待完成登記` : '', failed ? `${failed} 張上傳失敗` : ''].filter(Boolean).join('、');
+  box.replaceChildren(h('div.draft-banner.warn',
+    h('div', h('b', `⚠️ 有 ${text}`), h('small', unreg ? '圖片已在雲端，但資料還沒登記，請重試完成登記' : '請到上傳頁查看原因並重試')),
+    h('a.btn.sm.primary', { href: '#/upload?fix=1' }, '前往處理')));
 }
 
 /** 有未完成的上傳草稿：提醒繼續或捨棄 */

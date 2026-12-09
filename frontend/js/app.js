@@ -3,7 +3,7 @@ import { isLoggedIn, renderLogin } from './auth.js';
 import { loadQueue } from './uploader.js';
 import { renderHome } from './views/home.js';
 import { renderGallery } from './views/gallery.js';
-import { renderUpload } from './views/upload.js';
+import { renderUpload, resumeUploads } from './views/upload.js';
 import { renderSettings } from './views/settings.js';
 import { renderRestaurants } from './views/restaurants.js';
 import { showViewer, closeViewerUI } from './views/viewer.js';
@@ -110,6 +110,7 @@ function showLogin() {
       tabbar.hidden = false;
       toast(`歡迎，${user.name || user.email}`);
       loadQueue();
+      resumeUploads(); // 接續上次沒送完的一批（等佇列載入後對帳）
       data.start();
       route();
     })
@@ -174,5 +175,5 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
 }
 if (navigator.storage?.persist) navigator.storage.persist().catch(() => {});
 
-if (isLoggedIn()) { loadQueue(); data.start(); }
+if (isLoggedIn()) { loadQueue(); resumeUploads(); data.start(); }
 route();

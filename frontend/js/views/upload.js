@@ -1,12 +1,14 @@
-import { h, svg, ICONS, CAT_EMOJI, toast, starInput, confirmDialog } from '../ui.js';
-import { ACCEPT } from '../config.js';
+import { h, svg, ICONS, CAT_EMOJI, toast, starInput, confirmDialog, sheet } from '../ui.js';
+import { ACCEPT, CONFIG } from '../config.js';
 import { store, ensureCategories, categoriesNow } from '../store.js';
-import { enqueue, onQueueChange, retry, remove, clearDone, clearUnfinished, replaceFile, thumbBlob } from '../uploader.js';
+import { enqueue, onQueueChange, retry, remove, clearDone, clearUnfinished, replaceFile, thumbBlob,
+  queueItems, queueReady, inMemory, isSafe, resizeGroup } from '../uploader.js';
 import { cityInput, shopHelper, areaInput, rememberCity, fill } from '../place.js';
 import { exifDate } from '../media.js';
 import { normShop, TW_CITIES } from '../geo.js';
 import * as data from '../data.js';
-import { draft, loadDraft, reloadDraft, scheduleSave, saveNow, pauseSave, addDraftFile, removeDraftFile, dropDraftFiles, resetFields } from '../draft.js';
+import { draft, loadDraft, scheduleSave, saveNow, addDraftFile, removeDraftFile, dropDraftFiles, resetFields,
+  discardDraft, readDraftFile, returnToDraft } from '../draft.js';
 import { openViewer, openEditor } from './viewer.js';
 
 const LAST_CAT = 'mg_last_cat';
@@ -20,6 +22,126 @@ const STEP_NAMES = ['分類', '照片', '資料', '確認', '完成'];
  */
 const seen = new Map(); // 第 ⑤ 步：這一批曾出現的佇列項目（使用者按「清除已完成」後仍能顯示結果）
 
+/* ---------- 送出：把草稿照片逐張安全地移進上傳佇列（V2.0-B4 修正 M2、M6） ----------
+ * 規則：
+ * 1. 每張照片的佇列資料與原檔都確實寫進 IndexedDB（isSafe）之後，才刪除該張草稿照片。
+ * 2. 佇列只能放在記憶體（空間不足）時，草稿照片保留到該張上傳完成（held）。
+ * 3. 加入失敗（寫不進手機、讀檔失敗）時，照片放回草稿，不會消失。
+ * 4. 送出狀態存在 IndexedDB；App 中途關閉，重開後以 draftId 與佇列對帳，已加入的不會再送一次。
+ */
+const memFiles = new Map(); // draftId → File（本次開啟 App 期間；包含只在記憶體的草稿照片）
+let submitRun = null;       // 同一時間只有一個送出流程（防止重複點擊、重複送出）
+let heldWatch = null;
+
+const notify = () => window.dispatchEvent(new CustomEvent('mg:draft-change'));
+
+/** App 啟動（佇列載入完成）後呼叫：接續上次沒送完的一批，並開始追蹤只在記憶體的照片 */
+// 佇列載入完成前，onQueueChange 會先給空清單：不可據此判定這一批已完成
+let queueLoaded = false;
+queueReady.then(() => { queueLoaded = true; notify(); }); // 載入完成後重畫一次（N3）
+
+export async function resumeUploads() {
+  await queueReady;
+  await loadDraft();
+  watchHeld();
+  if (draft.submitting) await runSubmit();
+}
+
+function runSubmit() {
+  if (submitRun) return submitRun;
+  submitRun = (async () => {
+    const s = draft.submitting;
+    if (!s) return;
+    s.held = s.held || [];
+    // 重開 App 後：上次只在記憶體的照片若已不在記憶體，放回待加入（草稿照片還在）
+    s.held = s.held.filter(id => {
+      const it = queueItems().find(x => x.draftId === id && x.batchId === s.batchId);
+      if (it && (it.state === 'done' || inMemory(it.uploadId))) return true;
+      s.ids.push(id);
+      return false;
+    });
+    const failed = [];
+    while (s.ids.length) {
+      const id = s.ids[0];
+      const ex = queueItems().find(x => x.draftId === id && x.batchId === s.batchId);
+      if (isSafe(ex)) { // 已在佇列（上次加入後、刪草稿前被中斷）：不再送一次
+        memFiles.delete(id); await dropDraftFiles([id]); s.ids.shift(); await saveNow(); notify(); continue;
+      }
+      if (ex && inMemory(ex.uploadId) && !ex.lost) { s.ids.shift(); s.held.push(id); await saveNow(); continue; }
+      if (ex) await remove(ex.uploadId); // 上次中斷留下的半套項目（原檔已不在），改用草稿照片重新加入
+      const file = memFiles.get(id) || await readDraftFile(id);
+      if (!file) { // 連草稿照片也不在（例如只在記憶體時 App 被關閉）
+        s.ids.shift(); if (draft.batch?.id === s.batchId) draft.batch.missing = (draft.batch.missing || 0) + 1;
+        await saveNow(); notify(); continue;
+      }
+      const [r] = await enqueue([file], s.category, s.meta,
+        { ai: s.ai, group: s.group, groupOrder: s.order[id], groupSize: s.n, batchId: s.batchId, draftId: id });
+      s.ids.shift();
+      if (r.persisted || r.it?.rejected) { memFiles.delete(id); await dropDraftFiles([id]); }
+      else if (r.it && inMemory(r.it.uploadId) && !r.it.lost) s.held.push(id);
+      else { if (r.it) await remove(r.it.uploadId); failed.push([id, file]); }
+      await saveNow();
+      notify();
+    }
+    if (failed.length) {
+      // 整批都沒加入、且目前沒有新的草稿：回到第 ④ 步並還原原本填的資料，使用者不必重填
+      const wholeBatch = failed.length === s.n && !draft.files.length && draft.batch?.id === s.batchId;
+      failed.forEach(([id, file]) => { memFiles.delete(id); returnToDraft(id, file); });
+      if (wholeBatch && s.form) {
+        Object.assign(draft, { ...s.form, category: s.category, batch: null, step: 4 });
+        toast('照片無法加入上傳（手機空間可能不足），尚未上傳任何一張；照片與資料都還在，可以稍後再試', 'err');
+      } else {
+        if (draft.batch?.id === s.batchId) draft.batch.returned = (draft.batch.returned || 0) + failed.length;
+        toast(`${failed.length} 張照片無法加入上傳（手機空間可能不足），已放回草稿，照片沒有遺失`, 'err');
+      }
+    }
+    // 組合中有照片沒加入：把這一組改成實際張數，否則「整組完成才 AI」永遠等不到（C 複審 N2）
+    if (s.group) {
+      const joined = queueItems().filter(x => x.group && x.group.id === s.group.id).length;
+      if (joined && joined < s.n) await resizeGroup(s.group.id, joined);
+    }
+    if (!s.held.length) draft.submitting = null;
+    await saveNow();
+    notify();
+  })().catch(e => { console.warn('送出失敗', e); toast('送出時發生錯誤：' + (e.message || e) + '。照片仍保留在手機上，重新開啟 App 會自動接續', 'err'); })
+    .finally(() => { submitRun = null; });
+  return submitRun;
+}
+
+/** 只在記憶體的照片：上傳完成（或使用者從佇列移除）後才刪除草稿照片 */
+function watchHeld() {
+  if (heldWatch) return;
+  heldWatch = onQueueChange(items => {
+    const s = draft.submitting;
+    if (!s || !s.held?.length) return;
+    const keep = [];
+    for (const id of s.held) {
+      const it = items.find(x => x.draftId === id && x.batchId === s.batchId);
+      if (!it || it.state === 'done' || it.state === 'duplicate') { memFiles.delete(id); dropDraftFiles([id]); } else keep.push(id);
+    }
+    if (keep.length === s.held.length) return;
+    s.held = keep;
+    if (!keep.length && !s.ids.length && !submitRun) draft.submitting = null;
+    saveNow().then(notify);
+  });
+}
+
+/* ---------- 佇列縮圖網址：每張只建立一次，項目消失時釋放（修正 M8 記憶體累積） ---------- */
+const thumbUrls = new Map(); // uploadId → objectURL
+function qThumbSrc(it) {
+  if (thumbUrls.has(it.uploadId)) return thumbUrls.get(it.uploadId);
+  const tb = thumbBlob(it);
+  if (!tb) return null;
+  const u = URL.createObjectURL(tb);
+  thumbUrls.set(it.uploadId, u);
+  return u;
+}
+function pruneThumbUrls(items) {
+  const live = new Set(items.map(i => i.uploadId));
+  seen.forEach((_, k) => live.add(k));
+  for (const [k, u] of thumbUrls) if (!live.has(k)) { URL.revokeObjectURL(u); thumbUrls.delete(k); }
+}
+
 const aiDefault = cat => {
   const v = localStorage.getItem(AI_PREF + cat) ?? localStorage.getItem('mg_auto_ai');
   return v === null ? cat === 'food' : v === '1';
@@ -32,9 +154,12 @@ const groupDefault = cat => {
 export async function renderUpload(view, query, ctx = {}) {
   await loadDraft(); // 本機 IndexedDB，不等網路
   const qCat = query.get('cat');
-  const fresh = qCat || query.get('camera') === '1';
-  // 從首頁或分類進來要新增時：上一批的完成畫面收起來，開始新的一批
-  if (fresh && draft.step === 5) { draft.batch = null; draft.step = 2; seen.clear(); }
+  const wantCam = query.get('camera') === '1';
+  const wantPick = query.get('pick') === '1';
+  const fresh = qCat || wantCam || wantPick;
+  // 上一批已全部完成（D-D）、或從首頁／分類進來要新增時：完成畫面收起來，回到第 ② 步
+  const batchBusy = () => draft.submitting && draft.submitting.batchId === draft.batch?.id;
+  if (draft.step === 5 && (draft.batch?.doneAt || (fresh && !batchBusy()))) { draft.batch = null; draft.step = 2; seen.clear(); }
   if (qCat && qCat !== draft.category) { draft.category = qCat; draft.ai = null; draft.group = null; }
   if (qCat && draft.step < 2) draft.step = 2;
   if (!draft.category) draft.category = localStorage.getItem(LAST_CAT) || '';
@@ -56,6 +181,20 @@ export async function renderUpload(view, query, ctx = {}) {
   document.addEventListener('visibilitychange', flush);
   window.addEventListener('pagehide', saveNow);
 
+  // 提示區（獨立於表單，更新時不會打斷正在輸入的欄位）
+  const notices = h('div.upload-notices');
+  function renderNotices() {
+    const cur = draft.step;
+    fill(notices,
+      draft.saveFailed && cur < 5 ? h('div.notice.warn', '⚠️ 草稿沒有存進手機（空間可能不足）。現在關閉 App，已填的資料與照片會遺失。請先移除部分照片或清出手機空間，再按「儲存草稿」或「確認收藏並上傳」。') : null,
+      draft.submitting?.held?.length && cur < 5 ? h('div.notice.warn', `⚠️ 上一批還有 ${draft.submitting.held.length} 張照片只在記憶體中上傳（手機空間不足），上傳完成前請不要關閉 App；完成前也無法送出下一批。`) : null,
+      draft.volatile && cur > 1 && cur < 5 ? h('div.notice.warn', '⚠️ 手機空間不足：部分草稿照片只在記憶體中，關閉 App 會遺失，請盡快上傳。') : null,
+      draft.missingOnLoad ? h('div.notice.warn', `⚠️ 有 ${draft.missingOnLoad} 張草稿照片在手機上找不到（可能在儲存前關閉了 App），請重新加入。`,
+        h('button.link', { type: 'button', on: { click: () => { draft.missingOnLoad = 0; renderNotices(); } } }, '知道了')) : null);
+  }
+  const onDraftSave = () => renderNotices();
+  window.addEventListener('mg:draft-save', onDraftSave);
+
   /* ---------- 選檔 ---------- */
   const camInput = h('input', { type: 'file', accept: 'image/*', capture: 'environment', hidden: true });
   const picker = h('input', { type: 'file', accept: ACCEPT, multiple: true, hidden: true });
@@ -65,11 +204,12 @@ export async function renderUpload(view, query, ctx = {}) {
     const wasEmpty = !draft.files.length;
     let memOnly = false;
     for (const file of list) {
+      if (file.size > CONFIG.MAX_FILE_SIZE) { toast(`${file.name} 超過 200MB，無法上傳`, 'err'); continue; }
       try {
         // 立刻複製位元組：iOS 的暫存檔之後可能被清掉；同時存進草稿（關閉 App 後仍在）
         const buf = await file.arrayBuffer();
         const copy = new File([buf], file.name || 'photo.jpg', { type: file.type, lastModified: file.lastModified });
-        if (!await addDraftFile(copy)) memOnly = true;
+        if (await addDraftFile(copy, CONFIG.MAX_FILE_SIZE) === 'memory') memOnly = true;
       } catch (e) { toast(`無法讀取 ${file.name}：${e.message}`, 'err'); }
     }
     if (memOnly) toast('手機空間不足：部分照片只暫存在記憶體，關閉 App 前請完成上傳', 'err');
@@ -87,7 +227,7 @@ export async function renderUpload(view, query, ctx = {}) {
     let img = ph();
     if (x.url) { img = h('img', { src: x.url, alt: '' }); img.onerror = () => img.replaceWith(ph()); }
     return h('div.stage-item', img, small ? null : h('button.stage-x', { type: 'button', 'aria-label': '移除這張',
-      on: { click: async () => { await removeDraftFile(i); render(); saveNow(); } } }, '×'));
+      on: { click: async e => { e.currentTarget.disabled = true; await removeDraftFile(x.id); render(); saveNow(); } } }, '×'));
   };
   const nav = (back, next) => h('div.step-nav', back || h('span'), next || h('span'));
   const backBtn = (label, n) => h('button.btn', { type: 'button', on: { click: () => go(n) } }, '← ' + label);
@@ -275,64 +415,84 @@ export async function renderUpload(view, query, ctx = {}) {
   }
 
   async function saveDraft() {
-    await saveNow();
-    toast(draft.volatile ? '已儲存資料；部分照片因手機空間不足只在記憶體，關閉 App 會遺失' : '草稿已儲存，下次打開 App 可以從首頁繼續', draft.volatile ? 'err' : '');
+    const ok = await saveNow();
+    if (!ok || draft.volatile) {
+      // 失敗不可顯示「已儲存」：留在本頁，讓使用者直接上傳或減少照片
+      toast(!ok ? '草稿沒有存進手機（空間可能不足）。請不要關閉 App，可以直接上傳或移除部分照片後再存' :
+        '資料已儲存，但部分照片因手機空間不足只在記憶體，關閉 App 會遺失。建議直接上傳', 'err');
+      renderNotices();
+      return;
+    }
+    toast('草稿已儲存，下次打開 App 可以從首頁繼續');
     location.hash = '#/home';
   }
 
-  let starting = false;
-  async function start() {
-    if (starting) return;
-    starting = true;
+  async function start(e) {
+    // 防止重複送出：同一時間只有一個送出狀態。上一批還在加入佇列、或還有只在記憶體的照片（held）時都不可再送，
+    // 否則新的送出狀態會蓋掉上一批的追蹤，App 被關閉後那些照片就找不回來（C 複審 N1／B 複審 N5）
+    const busy = draft.submitting;
+    if (busy) {
+      if (busy.ids.length || submitRun) return; // 連按：第一次已在處理，不顯示錯誤（N12）
+      const stuck = queueItems().filter(x => x.batchId === busy.batchId && busy.held.includes(x.draftId) && x.state === 'error').length;
+      toast(stuck
+        ? `上一批有 ${stuck} 張照片上傳失敗（只在記憶體中）。請到下方「上傳進度」按「重試」或移除後，再送出這一批；草稿會保留。`
+        : `上一批還有 ${busy.held.length} 張照片只在記憶體中上傳（手機空間不足）。為避免照片遺失，請等它們上傳完成再送出這一批；草稿會保留。`, 'err');
+      return;
+    }
+    if (e?.currentTarget) e.currentTarget.disabled = true;
     const f = draft.f;
     const n = draft.files.length;
+    if (!n) return;
     const category = draft.category;
+    const food = isFood();
     const extra = {};
-    if (isFood()) {
+    if (food) {
       if (f.shop.trim()) extra.shop_name = f.shop.trim();
       if (f.address.trim()) extra.address = f.address.trim();
       if (f.area.trim()) extra.area = f.area.trim();
       if (f.mapUrl) extra.map_url = f.mapUrl;
     }
     const asGroup = n > 1 && !!draft.group;
-    const files = draft.files.map(x => x.file);
-    const draftIds = draft.files.map(x => x.id);
+    // D-B：只送出這個分類適用、且在確認頁看得到的欄位（換分類前填的資料留在草稿，不會被送出）
     const meta = {
-      title: f.title.trim(), eventDate: f.date, city: f.city.trim(), country: f.country.trim(),
-      tags: f.tags, rating: f.rating, favorite: f.favorite, extra,
+      title: food ? '' : f.title.trim(), eventDate: f.date, city: f.city.trim(), country: f.country.trim(),
+      tags: food ? '' : f.tags, rating: f.rating, favorite: f.favorite, extra,
     };
+    const groupTitle = f.groupName.trim() || (food ? f.shop.trim() : f.title.trim());
     const batchId = 'B' + crypto.randomUUID().replace(/-/g, '').slice(0, 16);
-    const opts = { ai: !!draft.ai, group: asGroup ? { title: f.groupName.trim() || f.title.trim() } : null, batchId };
-    rememberCity(f.city);
-    localStorage.setItem(LAST_CAT, category);
+    const entries = draft.files.slice();
+    const ids = entries.map(x => x.id);
+    const prev = { f: draft.f, group: draft.group, firstDate: draft.firstDate, batch: draft.batch, submitting: draft.submitting, volatile: draft.volatile };
 
-    // 加入佇列完成前，IndexedDB 裡仍保留原草稿：App 中途被關閉也不會遺失
-    pauseSave(true);
+    draft.submitting = {
+      batchId, category, meta, ai: !!draft.ai, n,
+      group: asGroup ? { id: 'S' + crypto.randomUUID().replace(/-/g, '').slice(0, 16), title: groupTitle } : null,
+      order: Object.fromEntries(ids.map((id, i) => [id, i + 1])), ids, held: [],
+      form: { f: draft.f, group: draft.group, ai: draft.ai, firstDate: draft.firstDate }, // 整批失敗時還原用
+    };
+    draft.batch = { id: batchId, category, n, group: asGroup, groupTitle: asGroup ? groupTitle : '' };
+    entries.forEach(x => memFiles.set(x.id, x.file));
     seen.clear();
-    draft.batch = { id: batchId, category, n, group: asGroup, groupTitle: opts.group?.title || '' };
     resetFields(5);
-    render();
-    scroller?.scrollTo({ top: 0 });
-    try {
-      await enqueue(files, category, meta, opts);
-    } catch (e) {
-      pauseSave(false);
-      starting = false;
-      toast('無法加入上傳：' + (e.message || e) + '。草稿已保留，可以再試一次', 'err');
-      await reloadDraft();
-      draft.step = 4;
+    // 先把「送出中」狀態寫進手機；寫不進去就不開始，照片留在草稿（避免中途關閉後重複送出）
+    if (!await saveNow()) {
+      Object.assign(draft, prev, { step: 4, files: [] });
+      entries.forEach(x => { memFiles.delete(x.id); returnToDraft(x.id, x.file); });
+      toast('無法儲存送出狀態（手機空間可能不足），尚未開始上傳，照片仍在草稿中', 'err');
       if (view.isConnected) render();
       return;
     }
-    pauseSave(false);
-    starting = false;
-    await dropDraftFiles(draftIds);
-    await saveNow();
+    rememberCity(f.city);
+    localStorage.setItem(LAST_CAT, category);
+    render();
+    scroller?.scrollTo({ top: 0 });
+    await runSubmit();
+    if (view.isConnected) render();
   }
 
   /* ---------- ⑤ 這一批的進度與完成 ---------- */
   const batchBox = h('div.batch');
-  let queueNow = [];
+  let queueNow = queueItems(); // 第一次畫面就用已載入的佇列（不可先用空清單判定完成）
   function step5() {
     const b = draft.batch;
     return [
@@ -344,23 +504,42 @@ export async function renderUpload(view, query, ctx = {}) {
     const b = draft.batch;
     if (!b || draft.step !== 5) return;
     queueNow.filter(i => i.batchId === b.id).forEach(i => seen.set(i.uploadId, i));
-    const list = [...seen.values()].sort((x, y) => x.createdAt - y.createdAt);
+    // 已從佇列移除的項目：只保留「已完成」的（使用者按了清除已完成）；被移除或重新加入的半套項目不再顯示
+    const live = new Set(queueNow.map(i => i.uploadId));
+    for (const [k, it] of seen) if (!live.has(k) && it.state !== 'done') seen.delete(k);
+    const list = [...seen.values()].filter(i => i.batchId === b.id).sort((x, y) => x.createdAt - y.createdAt);
     const st = list.map(stageOf);
-    const finishedN = st.filter(s => s.finished).length;
+    const s = draft.submitting && draft.submitting.batchId === b.id ? draft.submitting : null;
+    const adding = !!(s && (s.ids.length || submitRun)); // 還在把照片加入佇列
+    const expected = Math.max(0, b.n - (b.returned || 0) - (b.missing || 0));
+    const finishedN = st.filter(x => x.finished).length;
     const okItems = list.filter((it, i) => st[i].ok && it.item);
-    const problems = st.filter(s => s.problem).length;
-    const total = Math.max(b.n, list.length);
-    const allDone = list.length >= b.n && finishedN === list.length;
-    const pct = Math.round(st.reduce((a, s) => a + s.weight, 0) / total * 100);
+    const problems = st.filter(x => x.problem).length;
+    // M5：完成與否只看「實際找得到的項目」；不再用總張數等待已被清除或移除的項目
+    const allDone = queueLoaded && !adding && finishedN === list.length; // 佇列還沒從手機載入完成前不判定完成
+    const total = adding ? Math.max(expected, list.length) : list.length;
+    const pct = total ? Math.round(st.reduce((a, x) => a + x.weight, 0) / total * 100) : 100;
+    if (allDone && !b.doneAt) { b.doneAt = Date.now(); saveNow(); }
+    const heldN = list.filter(it => it.state !== 'done' && it.volatile && inMemory(it.uploadId)).length;
 
+    const notSent = (b.returned || 0) + (b.missing || 0); // 放回草稿或找不到、沒有上傳的張數（B 複審 N4）
+    const bad = problems + notSent;
+    const headText = !queueLoaded ? '讀取中…'
+      : !list.length && !adding ? (notSent ? `這一批沒有照片上傳成功（${notSent} 張沒有上傳）` : '這一批的上傳紀錄已從清單清除')
+      : allDone ? (bad ? `完成 ${okItems.length} 張，${bad} 張需要處理` : `✓ 全部完成（${okItems.length} 張）`)
+        : adding ? `正在加入上傳：${list.length}／${expected} 張` : `進行中：${finishedN}／${total} 張`;
     const head = h('div.batch-head',
-      h('div', h('b', allDone ? (problems ? `完成 ${okItems.length} 張，${problems} 張需要處理` : `✓ 全部完成（${okItems.length} 張）`) : `進行中：${finishedN}／${total} 張`),
-        h('span.muted', allDone ? '' : `${pct}%`)),
-      h('div.progress', h('i', { style: { width: (allDone && !problems ? 100 : pct) + '%' } })));
+      h('div', h('b', headText), h('span.muted', allDone ? '' : `${pct}%`)),
+      list.length ? h('div.progress', h('i', { style: { width: (allDone && !bad ? 100 : pct) + '%' } })) : null);
     const rows = list.map((it, i) => batchRow(it, st[i]));
-    for (let k = list.length; k < b.n; k++) rows.push(h('div.q-item', h('div.qthumb.qph', '⏳'), h('div.qtext', h('b', '正在準備…'))));
-    const note = !allDone ? h('div.hint', '可以切到別頁或繼續新增下一批，上傳會在背景繼續；斷網時會暫停，恢復後自動續傳。')
-      : problems ? h('div.notice', '有照片需要處理：「待完成登記」表示圖片已在雲端但資料還沒登記，請按「重試」，不會重複上傳。') : null;
+    if (adding) for (let k = list.length; k < expected; k++) rows.push(h('div.q-item', h('div.qthumb.qph', '⏳'), h('div.qtext', h('b', '正在準備…'))));
+    const notes = [
+      heldN ? h('div.notice.warn', `⚠️ 手機空間不足：${heldN} 張照片只在記憶體中，上傳完成前請不要關閉 App。照片也仍保留在草稿裡。`) : null,
+      b.returned ? h('div.notice.warn', `${b.returned} 張照片無法加入上傳，已放回草稿（照片沒有遺失），可以稍後再試。`) : null,
+      b.missing ? h('div.notice.warn', `${b.missing} 張照片在手機上找不到（App 在儲存前被關閉），沒有上傳，請重新選擇。`) : null,
+      !allDone ? h('div.hint', '可以切到別頁或繼續新增下一批，上傳會在背景繼續；斷網時會暫停，恢復後自動續傳。')
+        : problems ? h('div.notice', '有照片需要處理：「待完成登記」表示圖片已在雲端但資料還沒登記，請按「重試」；若雲端已收到完整圖片，就不會重新上傳。') : null,
+    ];
 
     const firstOk = okItems[0];
     const viewBtn = h('button.btn.primary', { type: 'button', disabled: !firstOk, on: { click: () => {
@@ -371,10 +550,10 @@ export async function renderUpload(view, query, ctx = {}) {
       openEditor(data.get(firstOk.item.ID) || firstOk.item);
     } } }, '編輯資料');
     const moreBtn = h('button.btn' + (allDone ? '' : '.block'), { type: 'button', on: { click: () => {
-      draft.batch = null; seen.clear(); draft.step = 2; render(); saveNow(); scroller?.scrollTo({ top: 0 });
+      draft.batch = null; seen.clear(); draft.step = draft.category ? 2 : 1; render(); saveNow(); scroller?.scrollTo({ top: 0 });
     } } }, allDone ? '繼續新增' : '＋ 繼續新增下一批');
     const actions = allDone ? h('div.batch-actions', viewBtn, editBtn, moreBtn) : moreBtn;
-    fill(batchBox, head, h('div.list', rows), note, actions);
+    fill(batchBox, head, h('div.list', rows), ...notes, actions);
   }
 
   function render() {
@@ -386,9 +565,8 @@ export async function renderUpload(view, query, ctx = {}) {
         disabled: n > max || n === cur || cur === 5, 'aria-current': n === cur ? 'step' : null, on: { click: () => go(n) } },
       h('span.step-n', n < cur ? '✓' : String(n)), name);
     }));
-    const vol = draft.volatile && cur > 1 && cur < 5
-      ? h('div.notice', '⚠️ 手機空間不足：部分草稿照片只在記憶體中，關閉 App 會遺失，請盡快上傳。') : null;
-    body.replaceChildren(...[vol, [step1, step2, step3, step4, step5][cur - 1]()].flat(Infinity).filter(x => x != null && x !== false));
+    body.replaceChildren(...[[step1, step2, step3, step4, step5][cur - 1]()].flat(Infinity).filter(x => x != null && x !== false));
+    renderNotices();
     if (cur === 5) renderBatch();
     renderQueue();
   }
@@ -415,23 +593,61 @@ export async function renderUpload(view, query, ctx = {}) {
   render();
   if (!store.categories.length) ensureCategories({ signal: ctx.signal }).then(() => { if (view.isConnected) render(); }).catch(() => {});
 
-  view.append(steps, body, camInput, picker, queueSec);
+  view.append(steps, notices, body, camInput, picker, queueSec);
 
   const off = onQueueChange(items => {
     queueNow = items;
+    pruneThumbUrls(items);
     renderBatch();
     renderQueue();
   });
+  // 送出流程有進展（照片加入佇列、放回草稿）時更新畫面
+  const onDraftChange = () => { if (draft.step === 5) renderBatch(); else render(); };
+  window.addEventListener('mg:draft-change', onDraftChange);
 
-  if (query.get('camera') === '1') {
+  // M3：已有草稿時從首頁「拍照收藏」「選擇圖片」進來，每次詢問要加入舊草稿或開始新的一批
+  const openInput = () => { try { (wantCam ? camInput : picker).click(); } catch { /* ignore */ } };
+  if ((wantCam || wantPick) && draft.files.length && draft.step < 5) {
+    const n = draft.files.length;
+    let dlg;
+    const choose = fn => () => { dlg.close(); fn(); };
+    dlg = sheet('有未完成的草稿',
+      h('p.muted', `目前的草稿：${catLabel()}・${n} 張照片${draft.f.shop ? `（${draft.f.shop}）` : draft.f.title ? `（${draft.f.title}）` : ''}。新${wantCam ? '拍' : '選'}的照片要怎麼處理？`),
+      [
+        h('button.btn.primary', { type: 'button', on: { click: choose(() => {
+          draft.step = 2; render(); saveNow(); openInput(); // 回到 ② 讓使用者看到新照片加進哪一份草稿
+        }) } }, '加入目前草稿'),
+        h('button.btn.danger', { type: 'button', on: { click: choose(() => {
+          // 捨棄的同步部分（清空畫面）先完成，再於同一個點擊中開啟相機（iOS 需要使用者手勢）
+          const p = discardDraft();
+          draft.step = draft.category ? 2 : 1;
+          render();
+          openInput();
+          p.then(() => { toast(`已捨棄舊草稿（${n} 張）`); renderNotices(); });
+        }) } }, `捨棄舊草稿（${n} 張，無法復原），開始新的`),
+        h('button.btn', { type: 'button', on: { click: choose(() => {}) } }, '取消'),
+      ]);
+    dlg.el.classList.add('sheet-stack'); // 直向排列：手機窄螢幕不會擠掉按鈕，主要選項在最上面（B 複審 N3）
+  } else if (wantCam) {
     // 從首頁「拍照收藏」進入：直接開啟相機（部分瀏覽器需使用者手勢，失敗時使用者可再點按鈕）
-    setTimeout(() => { try { camInput.click(); } catch { /* ignore */ } }, 50);
+    setTimeout(openInput, 50);
+  }
+  // 快捷參數只用一次：之後返回或重新整理不再重複詢問／開相機（B 複審 N11）
+  if (wantCam || wantPick || query.get('fix') === '1') history.replaceState(null, '', '#/upload');
+  if (query.get('fix') === '1') {
+    // 首頁「前往處理」：捲到需要處理的照片（B 複審 N1）
+    setTimeout(() => {
+      const target = [...view.querySelectorAll('.batch .q-item, .section .q-item')].find(x => x.querySelector('small.err')) || queueSec;
+      if (!queueSec.hidden || target !== queueSec) target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 100);
   }
   return () => {
     off();
     document.removeEventListener('visibilitychange', flush);
     window.removeEventListener('pagehide', saveNow);
-    saveNow();
+    window.removeEventListener('mg:draft-save', onDraftSave);
+    window.removeEventListener('mg:draft-change', onDraftChange);
+    if (draft.step < 5) saveNow();
   };
 }
 
@@ -461,10 +677,10 @@ function stageOf(it) {
 }
 
 function batchRow(it, s) {
-  const tb = thumbBlob(it);
+  const src = qThumbSrc(it);
   const ph = () => h('div.qthumb.qph', it.mime && it.mime.startsWith('image/') ? '🖼️' : '📄');
-  const thumb = tb ? h('img.qthumb', { alt: '', src: URL.createObjectURL(tb) }) : ph();
-  if (tb) thumb.onerror = () => thumb.replaceWith(ph());
+  const thumb = src ? h('img.qthumb', { alt: '', src }) : ph();
+  if (src) thumb.onerror = () => thumb.replaceWith(ph());
   const track = h('div.track', { 'aria-hidden': 'true' }, TRACK.map((t, i) => h('span', {
     className: i < s.idx ? 'done' : i === s.idx ? (s.cls === 'err' ? 'err' : 'on') : '',
   }, t)));
@@ -484,11 +700,11 @@ const STATE_TEXT = {
 };
 
 function qItem(it) {
-  const tb = thumbBlob(it);
+  const src = qThumbSrc(it);
   // 沒有縮圖（HEIC、PPT 等）時顯示圖示，避免出現破圖的「?」
   const ph = () => h('div.qthumb.qph', it.mime && it.mime.startsWith('image/') ? '🖼️' : '📄');
-  const thumb = tb ? h('img.qthumb', { alt: '', src: URL.createObjectURL(tb) }) : ph();
-  if (tb) thumb.onerror = () => thumb.replaceWith(ph());
+  const thumb = src ? h('img.qthumb', { alt: '', src }) : ph();
+  if (src) thumb.onerror = () => thumb.replaceWith(ph());
   const pct = Math.round((it.progress || 0) * 100);
   const cls = it.state === 'error' || it.state === 'duplicate' || it.unregistered ? 'err' : it.state === 'done' ? 'ok' : '';
   let status = it.state === 'uploading' ? `上傳中 ${pct}%` : (it.error || STATE_TEXT[it.state]);

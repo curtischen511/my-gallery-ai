@@ -406,3 +406,15 @@ select.sel { height: 34px; border-radius: 999px; border: 1px solid var(--line); 
   background: var(--accent-soft); }
 .draft-banner > div:first-child { flex: 1; min-width: 0; font-size: 14px; }
 .draft-banner small { display: block; color: var(--text-2); font-size: 12px; }
+/* V2.0-B4.1：草稿／送出警告、首頁待完成登記提醒 */
+.upload-notices { display: grid; gap: 8px; }
+.upload-notices:empty { display: none; }
+.upload-notices .notice { margin-top: 0; margin-bottom: 4px; }
+.notice.warn { background: #f6e7c9; color: #5c3f08; display: block; }
+.draft-banner.warn { background: #f6e7c9; color: #5c3f08; }
+@media (prefers-color-scheme: dark) {
+  .notice.warn, .draft-banner.warn { background: #4a3a17; color: #f0d49a; }
+}
+/* V2.0-B4.1：D-C 對話框按鈕直向排列（窄螢幕不擠掉按鈕） */
+.sheet-stack .sheet-actions { flex-direction: column; align-items: stretch; }
+.sheet-stack .sheet-actions .btn { white-space: normal; min-height: 44px; }
