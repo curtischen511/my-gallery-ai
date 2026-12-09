@@ -130,6 +130,7 @@ export async function enqueue(files, category, meta = {}, opts = {}) {
       uploadId: 'U' + crypto.randomUUID().replace(/-/g, ''),
       name: file.name || 'photo.jpg', mime, size: file.size, category,
       meta: { ...meta }, ai: !!opts.ai, state: 'preparing', progress: 0, error: '', createdAt: Date.now() + added.length,
+      batchId: opts.batchId || '',
     };
     if (group) { it.group = group; it.groupOrder = ++order; it.groupSize = files.length; }
     if (file.size > CONFIG.MAX_FILE_SIZE) { it.state = 'error'; it.error = '檔案超過 200MB'; await save(it); continue; }
@@ -155,6 +156,7 @@ export async function replaceFile(uploadId, file) {
   it.name = file.name || it.name;
   it.mime = mimeOf(file);
   it.state = 'preparing'; it.error = ''; it.lost = false; it.restart = true; it.progress = 0;
+  it.fileUploaded = false; it.unregistered = false;
   await save(it);
   try { await prepare(it, file); it.state = 'pending'; }
   catch (e) { it.state = 'error'; it.error = '檔案讀取失敗：' + (e.message || e.name); }
@@ -253,7 +255,8 @@ async function uploadOne(it) {
         offset = r.offset;
       }
     }
-    it.progress = 1; await save(it);
+    // 原檔已完整在 Drive。接下來若登記失敗，顯示「待完成登記」；重試時後端回 file_uploaded，不會重傳圖片
+    it.progress = 1; it.fileUploaded = true; await save(it);
 
     const tb = thumbBlob(it);
     const pv = it.hasPreview ? await idb.get('files', it.uploadId + ':p').catch(() => null) : null;
@@ -269,7 +272,7 @@ async function uploadOne(it) {
     }, { retries: 3 });
     if (tb && fin.item) await primeThumb(fin.item.ID, tb);
     if (pv && pv.buf && fin.item) await idb.put('previews', pv, fin.item.ID).catch(() => {}); // 剛上傳的圖點開立即顯示
-    it.state = 'done'; it.item = fin.item;
+    it.state = 'done'; it.item = fin.item; it.unregistered = false; it.error = '';
     await dropData(it.uploadId); // 完成後釋放原檔空間
     delete it.file; it.hasData = false;
     await save(it);
@@ -282,12 +285,15 @@ async function uploadOne(it) {
       it.state = 'pending';
       return save(it);
     }
+    // 圖片已上傳、資料登記失敗：絕不顯示成功，標成「待完成登記」
+    it.unregistered = !!it.fileUploaded;
+    const pre = it.unregistered ? '待完成登記（圖片已在雲端，資料尚未登記）：' : '';
     if (isRetryable(e) || !navigator.onLine) {
-      it.state = 'waiting'; it.error = (e.message || '網路中斷') + '，連線恢復後自動繼續';
+      it.state = 'waiting'; it.error = pre + (e.message || '網路中斷') + '，連線恢復後自動繼續';
       await save(it);
       scheduleRetry();
     } else {
-      it.state = 'error'; it.error = e.message || String(e);
+      it.state = 'error'; it.error = pre + (e.message || String(e));
       await save(it);
     }
   }

@@ -6,27 +6,20 @@ import { cityInput, shopHelper, areaInput, rememberCity, fill } from '../place.j
 import { exifDate } from '../media.js';
 import { normShop, TW_CITIES } from '../geo.js';
 import * as data from '../data.js';
-import { openViewer } from './viewer.js';
+import { draft, loadDraft, reloadDraft, scheduleSave, saveNow, pauseSave, addDraftFile, removeDraftFile, dropDraftFiles, resetFields } from '../draft.js';
+import { openViewer, openEditor } from './viewer.js';
 
 const LAST_CAT = 'mg_last_cat';
 const GROUP_PREF = 'mg_group_';
 const AI_PREF = 'mg_auto_ai_';
-const STEP_NAMES = ['分類', '照片', '資料', '確認'];
+const STEP_NAMES = ['分類', '照片', '資料', '確認', '完成'];
 
 /*
- * 上傳流程：① 選分類 → ② 選照片 → ③ 填資料 → ④ 確認後才開始上傳。
- * 草稿（已選的照片與填到一半的資料）留在記憶體，切到別頁再回來還在；關閉 App 才會清掉。
+ * 上傳流程：① 選分類 → ② 選照片 → ③ 填資料 → ④ 確認後才開始上傳 → ⑤ 這一批的上傳進度與完成。
+ * 草稿（已選的照片與填到一半的資料）存在手機的 IndexedDB（draft.js），關閉 App 再開仍可接續。
  */
-const blankFields = () => ({
-  title: '', date: '', city: '', country: '', area: '', shop: '', address: '', mapUrl: '',
-  tags: '', rating: 0, favorite: false, groupName: '',
-});
-const draft = { step: 1, category: '', files: [], f: blankFields(), group: null, ai: null, firstDate: '' };
+const seen = new Map(); // 第 ⑤ 步：這一批曾出現的佇列項目（使用者按「清除已完成」後仍能顯示結果）
 
-function resetDraft() {
-  draft.files.forEach(x => x.url && URL.revokeObjectURL(x.url));
-  Object.assign(draft, { step: 2, files: [], f: blankFields(), group: null, firstDate: '' });
-}
 const aiDefault = cat => {
   const v = localStorage.getItem(AI_PREF + cat) ?? localStorage.getItem('mg_auto_ai');
   return v === null ? cat === 'food' : v === '1';
@@ -37,21 +30,31 @@ const groupDefault = cat => {
 };
 
 export async function renderUpload(view, query, ctx = {}) {
+  await loadDraft(); // 本機 IndexedDB，不等網路
   const qCat = query.get('cat');
+  const fresh = qCat || query.get('camera') === '1';
+  // 從首頁或分類進來要新增時：上一批的完成畫面收起來，開始新的一批
+  if (fresh && draft.step === 5) { draft.batch = null; draft.step = 2; seen.clear(); }
   if (qCat && qCat !== draft.category) { draft.category = qCat; draft.ai = null; draft.group = null; }
   if (qCat && draft.step < 2) draft.step = 2;
   if (!draft.category) draft.category = localStorage.getItem(LAST_CAT) || '';
   if (!draft.category) draft.step = 1;
-  if (draft.step > 2 && !draft.files.length) draft.step = 2;
+  if (draft.step === 5 && !draft.batch) draft.step = 2;
+  if (draft.step > 2 && draft.step < 5 && !draft.files.length) draft.step = 2;
 
   const scroller = document.getElementById('view');
   const steps = h('nav.steps', { 'aria-label': '上傳步驟' });
   const body = h('section.section.step-body');
-  const catOf = () => categoriesNow().find(c => c.id === draft.category);
-  const catLabel = () => (CAT_EMOJI[draft.category] || '') + ' ' + (catOf()?.name || draft.category);
+  const catOf = (id = draft.category) => categoriesNow().find(c => c.id === id);
+  const catLabel = (id = draft.category) => (CAT_EMOJI[id] || '') + ' ' + (catOf(id)?.name || id);
   const isFood = () => draft.category === 'food';
-  const maxStep = () => (!draft.category ? 1 : !draft.files.length ? 2 : 4);
-  const go = n => { draft.step = Math.min(n, maxStep()); render(); scroller?.scrollTo({ top: 0 }); };
+  const maxStep = () => (draft.step === 5 ? 5 : !draft.category ? 1 : !draft.files.length ? 2 : 4);
+  const go = n => { draft.step = Math.min(n, maxStep()); render(); scroller?.scrollTo({ top: 0 }); scheduleSave(); };
+  // 表單任何變更都自動存草稿（各欄位自己的事件先更新 draft.f，這裡再排程寫入）
+  ['input', 'change', 'click'].forEach(ev => body.addEventListener(ev, () => { if (draft.step < 5) scheduleSave(); }));
+  const flush = () => { if (document.visibilityState === 'hidden') saveNow(); };
+  document.addEventListener('visibilitychange', flush);
+  window.addEventListener('pagehide', saveNow);
 
   /* ---------- 選檔 ---------- */
   const camInput = h('input', { type: 'file', accept: 'image/*', capture: 'environment', hidden: true });
@@ -60,17 +63,19 @@ export async function renderUpload(view, query, ctx = {}) {
     list = [...(list || [])];
     if (!list.length) return;
     const wasEmpty = !draft.files.length;
+    let memOnly = false;
     for (const file of list) {
       try {
-        // 立刻複製位元組：iOS 的暫存檔之後可能被清掉
+        // 立刻複製位元組：iOS 的暫存檔之後可能被清掉；同時存進草稿（關閉 App 後仍在）
         const buf = await file.arrayBuffer();
         const copy = new File([buf], file.name || 'photo.jpg', { type: file.type, lastModified: file.lastModified });
-        const isImg = /^image\//.test(file.type);
-        draft.files.push({ file: copy, isImg, url: isImg ? URL.createObjectURL(copy) : null });
+        if (!await addDraftFile(copy)) memOnly = true;
       } catch (e) { toast(`無法讀取 ${file.name}：${e.message}`, 'err'); }
     }
+    if (memOnly) toast('手機空間不足：部分照片只暫存在記憶體，關閉 App 前請完成上傳', 'err');
     const firstImg = draft.files.find(x => x.isImg);
     if (firstImg && !draft.firstDate) draft.firstDate = await exifDate(firstImg.file).catch(() => '') || '';
+    await saveNow();
     if (!view.isConnected) return;
     if (wasEmpty && draft.files.length) go(3); else render();
   };
@@ -82,7 +87,7 @@ export async function renderUpload(view, query, ctx = {}) {
     let img = ph();
     if (x.url) { img = h('img', { src: x.url, alt: '' }); img.onerror = () => img.replaceWith(ph()); }
     return h('div.stage-item', img, small ? null : h('button.stage-x', { type: 'button', 'aria-label': '移除這張',
-      on: { click: () => { if (x.url) URL.revokeObjectURL(x.url); draft.files.splice(i, 1); render(); } } }, '×'));
+      on: { click: async () => { await removeDraftFile(i); render(); saveNow(); } } }, '×'));
   };
   const nav = (back, next) => h('div.step-nav', back || h('span'), next || h('span'));
   const backBtn = (label, n) => h('button.btn', { type: 'button', on: { click: () => go(n) } }, '← ' + label);
@@ -259,17 +264,29 @@ export async function renderUpload(view, query, ctx = {}) {
     const warn = isFood() && !f.shop && !draft.ai
       ? h('div.notice', '沒有填店名，也沒有開 AI 辨識：照片會先放在「未辨識店家」，之後可以在美食頁設定店名。') : null;
     return [
-      h('h2.step-title', '確認後開始上傳'),
+      h('h2.step-title', '確認收藏內容'),
+      h('div.muted.step-sub', '按「確認收藏並上傳」之前，不會上傳任何照片。'),
       h('div.stage-strip', draft.files.slice(0, 8).map((x, i) => stageThumb(x, i, true))),
       h('dl.confirm-list', rows.map(([k, v]) => [h('dt', k), h('dd', v)])),
       warn,
-      nav(backBtn('修改資料', 3), nextBtn(`開始上傳 ${n} 張`, start)),
+      nav(backBtn('修改資料', 3), nextBtn(`確認收藏並上傳 ${n} 張`, start)),
+      h('button.btn.block.draft-save', { type: 'button', on: { click: saveDraft } }, '💾 儲存草稿，稍後再上傳'),
     ];
   }
 
+  async function saveDraft() {
+    await saveNow();
+    toast(draft.volatile ? '已儲存資料；部分照片因手機空間不足只在記憶體，關閉 App 會遺失' : '草稿已儲存，下次打開 App 可以從首頁繼續', draft.volatile ? 'err' : '');
+    location.hash = '#/home';
+  }
+
+  let starting = false;
   async function start() {
+    if (starting) return;
+    starting = true;
     const f = draft.f;
     const n = draft.files.length;
+    const category = draft.category;
     const extra = {};
     if (isFood()) {
       if (f.shop.trim()) extra.shop_name = f.shop.trim();
@@ -279,18 +296,85 @@ export async function renderUpload(view, query, ctx = {}) {
     }
     const asGroup = n > 1 && !!draft.group;
     const files = draft.files.map(x => x.file);
+    const draftIds = draft.files.map(x => x.id);
     const meta = {
       title: f.title.trim(), eventDate: f.date, city: f.city.trim(), country: f.country.trim(),
       tags: f.tags, rating: f.rating, favorite: f.favorite, extra,
     };
-    const opts = { ai: !!draft.ai, group: asGroup ? { title: f.groupName.trim() || f.title.trim() } : null };
+    const batchId = 'B' + crypto.randomUUID().replace(/-/g, '').slice(0, 16);
+    const opts = { ai: !!draft.ai, group: asGroup ? { title: f.groupName.trim() || f.title.trim() } : null, batchId };
     rememberCity(f.city);
-    localStorage.setItem(LAST_CAT, draft.category);
-    resetDraft();
+    localStorage.setItem(LAST_CAT, category);
+
+    // 加入佇列完成前，IndexedDB 裡仍保留原草稿：App 中途被關閉也不會遺失
+    pauseSave(true);
+    seen.clear();
+    draft.batch = { id: batchId, category, n, group: asGroup, groupTitle: opts.group?.title || '' };
+    resetFields(5);
     render();
-    toast(`開始上傳 ${n} 張，可以繼續加下一批`);
-    queueHead.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    await enqueue(files, draft.category, meta, opts);
+    scroller?.scrollTo({ top: 0 });
+    try {
+      await enqueue(files, category, meta, opts);
+    } catch (e) {
+      pauseSave(false);
+      starting = false;
+      toast('無法加入上傳：' + (e.message || e) + '。草稿已保留，可以再試一次', 'err');
+      await reloadDraft();
+      draft.step = 4;
+      if (view.isConnected) render();
+      return;
+    }
+    pauseSave(false);
+    starting = false;
+    await dropDraftFiles(draftIds);
+    await saveNow();
+  }
+
+  /* ---------- ⑤ 這一批的進度與完成 ---------- */
+  const batchBox = h('div.batch');
+  let queueNow = [];
+  function step5() {
+    const b = draft.batch;
+    return [
+      h('h2.step-title', b.group ? `上傳組合${b.groupTitle ? `「${b.groupTitle}」` : ''}` : `上傳 ${b.n} 張到${catLabel(b.category)}`),
+      batchBox,
+    ];
+  }
+  function renderBatch() {
+    const b = draft.batch;
+    if (!b || draft.step !== 5) return;
+    queueNow.filter(i => i.batchId === b.id).forEach(i => seen.set(i.uploadId, i));
+    const list = [...seen.values()].sort((x, y) => x.createdAt - y.createdAt);
+    const st = list.map(stageOf);
+    const finishedN = st.filter(s => s.finished).length;
+    const okItems = list.filter((it, i) => st[i].ok && it.item);
+    const problems = st.filter(s => s.problem).length;
+    const total = Math.max(b.n, list.length);
+    const allDone = list.length >= b.n && finishedN === list.length;
+    const pct = Math.round(st.reduce((a, s) => a + s.weight, 0) / total * 100);
+
+    const head = h('div.batch-head',
+      h('div', h('b', allDone ? (problems ? `完成 ${okItems.length} 張，${problems} 張需要處理` : `✓ 全部完成（${okItems.length} 張）`) : `進行中：${finishedN}／${total} 張`),
+        h('span.muted', allDone ? '' : `${pct}%`)),
+      h('div.progress', h('i', { style: { width: (allDone && !problems ? 100 : pct) + '%' } })));
+    const rows = list.map((it, i) => batchRow(it, st[i]));
+    for (let k = list.length; k < b.n; k++) rows.push(h('div.q-item', h('div.qthumb.qph', '⏳'), h('div.qtext', h('b', '正在準備…'))));
+    const note = !allDone ? h('div.hint', '可以切到別頁或繼續新增下一批，上傳會在背景繼續；斷網時會暫停，恢復後自動續傳。')
+      : problems ? h('div.notice', '有照片需要處理：「待完成登記」表示圖片已在雲端但資料還沒登記，請按「重試」，不會重複上傳。') : null;
+
+    const firstOk = okItems[0];
+    const viewBtn = h('button.btn.primary', { type: 'button', disabled: !firstOk, on: { click: () => {
+      if (okItems.length === 1 || b.group) openViewer(firstOk.item.ID);
+      else location.hash = '#/gallery?cat=' + encodeURIComponent(b.category) + '&sort=newest';
+    } } }, '查看收藏');
+    const editBtn = h('button.btn', { type: 'button', disabled: !firstOk, on: { click: () => {
+      openEditor(data.get(firstOk.item.ID) || firstOk.item);
+    } } }, '編輯資料');
+    const moreBtn = h('button.btn' + (allDone ? '' : '.block'), { type: 'button', on: { click: () => {
+      draft.batch = null; seen.clear(); draft.step = 2; render(); saveNow(); scroller?.scrollTo({ top: 0 });
+    } } }, allDone ? '繼續新增' : '＋ 繼續新增下一批');
+    const actions = allDone ? h('div.batch-actions', viewBtn, editBtn, moreBtn) : moreBtn;
+    fill(batchBox, head, h('div.list', rows), note, actions);
   }
 
   function render() {
@@ -299,13 +383,17 @@ export async function renderUpload(view, query, ctx = {}) {
     steps.replaceChildren(...STEP_NAMES.map((name, i) => {
       const n = i + 1;
       return h('button', { type: 'button', className: 'step' + (n === cur ? ' on' : n < cur ? ' done' : ''),
-        disabled: n > max || n === cur, 'aria-current': n === cur ? 'step' : null, on: { click: () => go(n) } },
+        disabled: n > max || n === cur || cur === 5, 'aria-current': n === cur ? 'step' : null, on: { click: () => go(n) } },
       h('span.step-n', n < cur ? '✓' : String(n)), name);
     }));
-    body.replaceChildren(...[step1, step2, step3, step4][cur - 1]().flat(Infinity).filter(x => x != null && x !== false));
+    const vol = draft.volatile && cur > 1 && cur < 5
+      ? h('div.notice', '⚠️ 手機空間不足：部分草稿照片只在記憶體中，關閉 App 會遺失，請盡快上傳。') : null;
+    body.replaceChildren(...[vol, [step1, step2, step3, step4, step5][cur - 1]()].flat(Infinity).filter(x => x != null && x !== false));
+    if (cur === 5) renderBatch();
+    renderQueue();
   }
 
-  /* ---------- 上傳進度 ---------- */
+  /* ---------- 其他上傳（之前的批次、舊版佇列） ---------- */
   const queueBox = h('div.list');
   const clearBadBtn = h('button.link', { on: { click: async () => {
     const ok = await confirmDialog('清除未完成的上傳？', '卡住、失敗、找不到原檔的項目都會移除（已上傳成功的不受影響），之後可以重新選擇圖片上傳。', { okText: '清除', danger: true });
@@ -314,23 +402,80 @@ export async function renderUpload(view, query, ctx = {}) {
   const queueHead = h('div.section-head', h('h2', '上傳進度'),
     h('div', { style: { display: 'flex', gap: '14px' } }, clearBadBtn,
       h('button.link', { on: { click: () => clearDone() } }, '清除已完成')));
+  const queueSec = h('section.section', queueHead, queueBox);
+  function renderQueue() {
+    // 第 ⑤ 步已在上方顯示這一批，下方只列其他項目
+    const cur = draft.step === 5 && draft.batch ? draft.batch.id : null;
+    const others = queueNow.filter(i => !cur || i.batchId !== cur);
+    queueSec.hidden = !others.length;
+    clearBadBtn.hidden = !others.some(i => i.state !== 'done');
+    queueBox.replaceChildren(...others.slice().reverse().map(qItem));
+  }
 
   render();
   if (!store.categories.length) ensureCategories({ signal: ctx.signal }).then(() => { if (view.isConnected) render(); }).catch(() => {});
 
-  view.append(steps, body, camInput, picker, h('section.section', queueHead, queueBox));
+  view.append(steps, body, camInput, picker, queueSec);
 
   const off = onQueueChange(items => {
-    queueHead.hidden = !items.length;
-    clearBadBtn.hidden = !items.some(i => i.state !== 'done');
-    queueBox.replaceChildren(...items.slice().reverse().map(qItem));
+    queueNow = items;
+    renderBatch();
+    renderQueue();
   });
 
   if (query.get('camera') === '1') {
     // 從首頁「拍照收藏」進入：直接開啟相機（部分瀏覽器需使用者手勢，失敗時使用者可再點按鈕）
     setTimeout(() => { try { camInput.click(); } catch { /* ignore */ } }, 50);
   }
-  return off;
+  return () => {
+    off();
+    document.removeEventListener('visibilitychange', flush);
+    window.removeEventListener('pagehide', saveNow);
+    saveNow();
+  };
+}
+
+/* ---------- 第 ⑤ 步：每張照片的階段 ---------- */
+const TRACK = ['準備', '上傳', '登記', 'AI', '完成'];
+
+/** 佇列項目 → 顯示階段。weight：佔整批進度的比例（0～1）；finished：不再自動變化 */
+function stageOf(it) {
+  const pct = Math.round((it.progress || 0) * 100);
+  const aiPending = it.ai && it.state === 'done' && (!it.aiState || it.aiState === 'running');
+  if (it.state === 'done') {
+    if (aiPending) return { idx: 3, text: it.aiState === 'running' ? 'AI 分析中…' : '資料登記完成，等待整組上傳完再 AI 分析', weight: 0.95 };
+    const aiNote = it.aiState === 'done' ? (it.item && it.item.Status === 'pending_review' ? '，AI 已整理（部分欄位待確認）' : '，AI 已整理')
+      : it.aiState === 'failed' ? `（AI 分析失敗：${it.aiError || ''}，可之後在照片頁重試）` : '';
+    return { idx: 5, text: '完成' + aiNote, cls: 'ok', weight: 1, finished: true, ok: true };
+  }
+  if (it.state === 'duplicate') return { idx: 1, text: it.error || '此檔案已收藏過', cls: 'err', weight: 1, finished: true, problem: true };
+  if (it.unregistered) {
+    return { idx: 2, text: it.error || '待完成登記', cls: 'err', weight: 0.9, finished: it.state === 'error', problem: true };
+  }
+  if (it.state === 'error') return { idx: it.fileUploaded ? 2 : 1, text: it.error || '失敗', cls: 'err', weight: 1, finished: true, problem: true };
+  if (it.state === 'waiting') return { idx: 1, text: it.error || '等待網路連線…', cls: 'warn', weight: 0.05 + 0.8 * (it.progress || 0) };
+  if (it.state === 'uploading' && it.fileUploaded) return { idx: 2, text: '圖片上傳完成，登記資料中…', weight: 0.9 };
+  if (it.state === 'uploading') return { idx: 1, text: `上傳中 ${pct}%`, weight: 0.05 + 0.8 * (it.progress || 0), bar: pct };
+  if (it.state === 'pending') return { idx: 1, text: '等待上傳', weight: 0.05 };
+  return { idx: 0, text: '正在準備（產生縮圖）…', weight: 0.02 };
+}
+
+function batchRow(it, s) {
+  const tb = thumbBlob(it);
+  const ph = () => h('div.qthumb.qph', it.mime && it.mime.startsWith('image/') ? '🖼️' : '📄');
+  const thumb = tb ? h('img.qthumb', { alt: '', src: URL.createObjectURL(tb) }) : ph();
+  if (tb) thumb.onerror = () => thumb.replaceWith(ph());
+  const track = h('div.track', { 'aria-hidden': 'true' }, TRACK.map((t, i) => h('span', {
+    className: i < s.idx ? 'done' : i === s.idx ? (s.cls === 'err' ? 'err' : 'on') : '',
+  }, t)));
+  return h('div.q-item',
+    thumb,
+    h('div.qtext',
+      h('b', it.name),
+      track,
+      h('small', { className: s.cls || '' }, s.text),
+      s.bar != null ? h('div.progress', h('i', { style: { width: s.bar + '%' } })) : null),
+    ...itemActions(it, { noRemove: it.state === 'done' }));
 }
 
 const STATE_TEXT = {
@@ -345,11 +490,24 @@ function qItem(it) {
   const thumb = tb ? h('img.qthumb', { alt: '', src: URL.createObjectURL(tb) }) : ph();
   if (tb) thumb.onerror = () => thumb.replaceWith(ph());
   const pct = Math.round((it.progress || 0) * 100);
-  const cls = it.state === 'error' || it.state === 'duplicate' ? 'err' : it.state === 'done' ? 'ok' : '';
+  const cls = it.state === 'error' || it.state === 'duplicate' || it.unregistered ? 'err' : it.state === 'done' ? 'ok' : '';
   let status = it.state === 'uploading' ? `上傳中 ${pct}%` : (it.error || STATE_TEXT[it.state]);
   if (it.state === 'done' && it.aiState === 'running') status = '上傳成功，AI 分析中…';
   if (it.state === 'done' && it.aiState === 'done') status = '上傳成功，AI 已自動整理' + (it.item && it.item.Status === 'pending_review' ? '（部分欄位待確認）' : '');
   if (it.state === 'done' && it.aiState === 'failed') status = '上傳成功（AI 分析失敗：' + (it.aiError || '') + '）';
+  const actions = itemActions(it);
+  return h('div.q-item',
+    thumb,
+    h('div.qtext',
+      h('b', it.name),
+      it.group ? h('small.muted', `📚 ${it.group.title || '組合'} · 第 ${it.groupOrder}/${it.groupSize} 張`) : null,
+      h('small', { className: cls }, status),
+      it.state === 'uploading' ? h('div.progress', h('i', { style: { width: pct + '%' } })) : null),
+    ...actions);
+}
+
+/** 單張的操作按鈕（第 ⑤ 步與下方「上傳進度」共用） */
+function itemActions(it, { noRemove = false } = {}) {
   const actions = [];
   if (it.lost) {
     const pick = h('input', { type: 'file', accept: ACCEPT, hidden: true });
@@ -365,15 +523,8 @@ function qItem(it) {
   if (it.state === 'done' && it.item) {
     actions.push(h('button.btn.sm', { on: { click: () => openViewer(it.item.ID) } }, '查看／編輯'));
   }
-  if (it.state !== 'preparing') {
+  if (it.state !== 'preparing' && !noRemove) {
     actions.push(h('button.icon-btn', { 'aria-label': '移除', on: { click: () => remove(it.uploadId) } }, svg(ICONS.close)));
   }
-  return h('div.q-item',
-    thumb,
-    h('div.qtext',
-      h('b', it.name),
-      it.group ? h('small.muted', `📚 ${it.group.title || '組合'} · 第 ${it.groupOrder}/${it.groupSize} 張`) : null,
-      h('small', { className: cls }, status),
-      it.state === 'uploading' ? h('div.progress', h('i', { style: { width: pct + '%' } })) : null),
-    ...actions);
+  return actions;
 }

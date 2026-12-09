@@ -1,5 +1,6 @@
-import { h, svg, ICONS, CAT_EMOJI, itemCard, toast } from '../ui.js';
-import { store } from '../store.js';
+import { h, svg, ICONS, CAT_EMOJI, itemCard, toast, confirmDialog } from '../ui.js';
+import { store, catName } from '../store.js';
+import { draftSummary, discardDraft } from '../draft.js';
 import * as data from '../data.js';
 import { thumbUrl } from '../media.js';
 import { openViewer } from './viewer.js';
@@ -10,13 +11,16 @@ export async function renderHome(view, ctx = {}) {
   search.addEventListener('keydown', e => { if (e.key === 'Enter') goSearch(); });
 
   const body = h('div', skeleton());
+  const draftBox = h('div');
   view.append(
     h('form.searchbar', { role: 'search', on: { submit: e => { e.preventDefault(); goSearch(); } } },
       svg(ICONS.search), search),
     h('div.quick-upload',
       h('a.btn.primary', { href: '#/upload?camera=1' }, svg(ICONS.camera), '拍照收藏'),
       h('a.btn', { href: '#/upload' }, svg(ICONS.image), '選擇圖片')),
+    draftBox,
     body);
+  showDraft(draftBox); // 本機 IndexedDB，不等網路
 
   let shown = '';
   const show = d => {
@@ -45,6 +49,21 @@ export async function renderHome(view, ctx = {}) {
     window.removeEventListener('mg:data', onData);
     window.removeEventListener('mg:sync-status', onStatus);
   };
+}
+
+/** 有未完成的上傳草稿：提醒繼續或捨棄 */
+async function showDraft(box) {
+  const d = await draftSummary().catch(() => null);
+  if (!d || !box.isConnected) return box.replaceChildren();
+  box.replaceChildren(h('div.draft-banner',
+    h('div', h('b', '📝 有未完成的上傳草稿'), h('small', `${CAT_EMOJI[d.category] || ''} ${catName(d.category)}・${d.count} 張照片`)),
+    h('a.btn.sm.primary', { href: '#/upload' }, '繼續'),
+    h('button.btn.sm', { type: 'button', on: { click: async () => {
+      if (!await confirmDialog('捨棄這份草稿？', `已選的 ${d.count} 張照片與填寫的資料會從這支手機刪除（不影響已上傳的收藏）。`, { okText: '捨棄', danger: true })) return;
+      await discardDraft();
+      box.replaceChildren();
+      toast('已捨棄草稿');
+    } } }, '捨棄')));
 }
 
 function content(d) {
