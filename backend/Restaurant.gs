@@ -68,7 +68,9 @@ function restaurants_(p) {
   let list = Object.keys(groups).map(k => {
     const g = groups[k];
     const byRating = g.items.slice().sort((a, b) => (b.Rating - a.Rating) || cmp_(b.Upload_Date, a.Upload_Date));
-    const cover = byRating.find(r => r.Thumbnail_File_ID) || byRating[0];
+    // 使用者指定的封面（Extra.rest_cover）優先，否則用評分最高的
+    const cover = g.items.find(r => r.Extra && r.Extra.rest_cover && r.Thumbnail_File_ID)
+      || byRating.find(r => r.Thumbnail_File_ID) || byRating[0];
     return {
       key: g.key, name: g.name, unknown: g.unknown,
       city: top(g.cities)[0] || '', area: top(g.areas)[0] || '', country: g.country,
@@ -118,6 +120,32 @@ function restaurantItems_(p) {
 }
 
 /** 整間餐廳改名／改縣市（合併 AI 辨識不一致的店名） */
+/**
+ * 設定餐廳小卡的封面：itemId 那張標記 Extra.rest_cover，同一家店其他照片取消標記。
+ * 只改有變動的列；回傳更新後的資料，讓手機直接套用。
+ */
+function restaurantSetCover_(p) {
+  const coverId = String(p.itemId || '');
+  const ids = (p.itemIds || []).map(String);
+  if (!coverId || ids.indexOf(coverId) < 0) throw apiError_('BAD_REQUEST', '這張照片不屬於這家店');
+  return withLock_(() => {
+    const ts = now_();
+    const items = [];
+    ids.forEach(id => {
+      const r = findRow_('Gallery', 'ID', id);
+      if (!r || r.Category !== 'food') return;
+      const want = id === coverId;
+      if (want === !!(r.Extra && r.Extra.rest_cover)) return;
+      const extra = Object.assign({}, r.Extra || {});
+      if (want) extra.rest_cover = '1'; else delete extra.rest_cover;
+      const patch = { Extra: extra, Updated_At: ts, Version: r.Version + 1 };
+      updateRow_('Gallery', r._row, patch);
+      items.push(clean_(Object.assign({}, r, patch)));
+    });
+    return { updated: items.length, items };
+  });
+}
+
 function restaurantRename_(p) {
   const name = String(p.name || '').trim();
   if (!name) throw apiError_('BAD_REQUEST', '請輸入店名');

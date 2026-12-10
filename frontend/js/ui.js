@@ -137,9 +137,59 @@ const io = 'IntersectionObserver' in window ? new IntersectionObserver(entries =
   });
 }, { root: document.getElementById('view'), rootMargin: '400px' }) : null;
 
+/* 縮圖載入失敗自動重試（V2.0-B5 速度優化）
+ * 網路失敗的縮圖不再變成「無縮圖」，而是顯示重試中的佔位；依 5 秒、15 秒、45 秒…（最長 5 分鐘）退避重試，
+ * 網路恢復、回到 App、或卡片重新捲進畫面且已到重試時間時立即再試。離開頁面的卡片不再重試。 */
+const failedThumbs = new Set();
+let thumbRetryTimer = null;
+function thumbFailed(img) {
+  const n = Number(img.dataset.fails || 0) + 1;
+  img.dataset.fails = String(n);
+  img.dataset.next = String(Date.now() + Math.min(300000, 5000 * 3 ** (n - 1)));
+  img.classList.add('thumb-retry');
+  failedThumbs.add(img);
+  retryIo?.observe(img); // 重新捲進畫面時檢查是否到了重試時間
+  scheduleThumbRetry();
+}
+// 失敗的縮圖另用一個持續觀察的 observer（不在 callback 裡重新 observe，避免立即觸發造成迴圈）
+const retryIo = 'IntersectionObserver' in window ? new IntersectionObserver(entries => {
+  entries.forEach(en => {
+    const img = en.target;
+    if (!en.isIntersecting || !failedThumbs.has(img)) return;
+    if (navigator.onLine && Date.now() >= Number(img.dataset.next || 0)) reloadFailed(img);
+  });
+}, { root: document.getElementById('view'), rootMargin: '200px' }) : null;
+function reloadFailed(img) {
+  failedThumbs.delete(img);
+  retryIo?.unobserve(img);
+  loadThumb(img);
+}
+function scheduleThumbRetry() {
+  clearTimeout(thumbRetryTimer);
+  let next = Infinity;
+  for (const img of failedThumbs) {
+    if (!img.isConnected) { failedThumbs.delete(img); retryIo?.unobserve(img); continue; }
+    next = Math.min(next, Number(img.dataset.next || 0));
+  }
+  if (next < Infinity) thumbRetryTimer = setTimeout(() => retryThumbs(false), Math.max(1000, next - Date.now()));
+}
+function retryThumbs(now) {
+  if (!navigator.onLine) return; // 離線時不輪詢，等 online 事件（C 完成審查 #5）
+  for (const img of [...failedThumbs]) {
+    if (!img.isConnected) { failedThumbs.delete(img); retryIo?.unobserve(img); continue; }
+    if (now || Date.now() >= Number(img.dataset.next || 0)) reloadFailed(img);
+  }
+  scheduleThumbRetry();
+}
+window.addEventListener('online', () => retryThumbs(true));
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && failedThumbs.size) retryThumbs(true); });
+
 function loadThumb(img) {
   thumbUrl(img.dataset.id).then(url => {
-    if (url) { img.src = url; img.onload = () => img.classList.add('loaded'); }
+    if (url) {
+      img.classList.remove('thumb-retry');
+      img.src = url; img.onload = () => img.classList.add('loaded');
+    } else if (url === false) thumbFailed(img);
     else img.replaceWith(h('div.ftype', img.dataset.label || '無縮圖'));
   });
 }

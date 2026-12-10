@@ -3,8 +3,10 @@ import { api, getSession } from '../api.js';
 import { logout } from '../auth.js';
 import { idb } from '../idb.js';
 import { store } from '../store.js';
+import { clearLocal } from '../data.js';
+import { APP_VERSION, IS_BETA } from '../config.js';
 
-export async function renderSettings(view) {
+export async function renderSettings(view, ctx = {}) {
   const s = getSession();
   const pvRow = previewRow();
   const info = h('div.panel', h('div.panel-row', h('span.spinner')));
@@ -36,14 +38,14 @@ export async function renderSettings(view) {
   );
 
   try {
-    const st = await api('settings.get');
+    const st = await api('settings.get', {}, { signal: ctx.signal });
     info.replaceChildren(
       aiRow(st),
       row('Google Drive 資料夾', 'My_Gallery_AI', h('a.btn.sm', { href: st.driveFolderUrl, target: '_blank', rel: 'noopener' }, svg(ICONS.drive), '開啟')),
       row('資料庫（Google Sheets）', 'My_Gallery_AI_DB', h('a.btn.sm', { href: st.dbUrl, target: '_blank', rel: 'noopener' }, '開啟')),
-      row('版本', `後端 ${st.version}`, null));
+      row('版本', `App ${APP_VERSION}${IS_BETA ? '（測試版）' : ''}・後端 ${st.version}`, null));
   } catch (e) {
-    info.replaceChildren(row('無法載入', e.message, null));
+    info.replaceChildren(row('無法載入', e.message, null), row('版本', `App ${APP_VERSION}${IS_BETA ? '（測試版）' : ''}`, null));
   }
 }
 
@@ -83,6 +85,7 @@ function row(title, sub, action) {
 async function doLogout() {
   if (!await confirmDialog('登出？', '登出後需要重新以 Google 帳號登入。', { okText: '登出' })) return;
   await logout();
+  await clearLocal(); // 清除手機上的收藏資料鏡像
   location.hash = '#/home';
   location.reload();
 }

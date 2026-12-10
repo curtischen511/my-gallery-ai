@@ -1,6 +1,7 @@
 // IndexedDB：縮圖快取、上傳佇列、待上傳原檔（以 ArrayBuffer 保存位元組，App 關閉後仍保留）
-const DB_NAME = 'my-gallery-ai';
-const VERSION = 3;
+import { CONFIG } from './config.js';
+const DB_NAME = CONFIG.IDB_NAME;
+const VERSION = 4; // v4（V2.0-A）：只新增 items / meta，既有資料不動
 let dbp;
 
 function open() {
@@ -16,8 +17,16 @@ function open() {
       if (!db.objectStoreNames.contains('files')) db.createObjectStore('files');
       // 中尺寸預覽圖快取（點開大圖用）
       if (!db.objectStoreNames.contains('previews')) db.createObjectStore('previews');
+      // V2.0-A：雲端 Gallery 的本機鏡像（key = ID）與同步資訊（分類、組合、最後同步時間）
+      if (!db.objectStoreNames.contains('items')) db.createObjectStore('items');
+      if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta');
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => { db.close(); dbp = null; }; // 新版需要升級時，讓出連線
+      resolve(db);
+    };
+    req.onblocked = () => console.warn('IndexedDB 升級等待其他分頁關閉');
     req.onerror = () => reject(req.error);
   });
   return dbp;
@@ -53,4 +62,14 @@ export const idb = {
     });
   },
   clear: (store) => tx(store, 'readwrite', s => s.clear()),
+  /** 一次交易寫入／刪除多筆：puts = [[key, value]]，dels = [key] */
+  bulk: (store, puts = [], dels = []) => tx(store, 'readwrite', s => {
+    puts.forEach(([k, v]) => s.put(v, k));
+    dels.forEach(k => s.delete(k));
+  }),
+  /** 清空後一次寫入（完整同步用，同一交易：失敗時保留舊資料） */
+  replaceAll: (store, puts) => tx(store, 'readwrite', s => {
+    s.clear();
+    puts.forEach(([k, v]) => s.put(v, k));
+  }),
 };

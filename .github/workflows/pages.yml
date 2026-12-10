@@ -1,7 +1,9 @@
 name: Deploy frontend to GitHub Pages
+# 正式版：main 分支的 frontend/ → 網站根目錄
+# 測試版：v2.0 分支的 frontend/ → /beta/（分支不存在時略過）
 on:
   push:
-    branches: [main]
+    branches: [main, v2.0]
     paths: ['frontend/**', '.github/workflows/pages.yml']
   workflow_dispatch:
 permissions:
@@ -9,14 +11,35 @@ permissions:
   pages: write
   id-token: write
 concurrency: { group: pages, cancel-in-progress: true }
+# 打包與部署分成兩個 job（GitHub 官方範例寫法）：
+# 同一個 job 上傳後立刻部署，偶爾會出現「No artifacts named github-pages」而失敗
 jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: main, path: main }
+      - name: Checkout beta (v2.0)
+        id: beta
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with: { ref: v2.0, path: beta }
+      - name: Assemble site
+        run: |
+          mkdir -p site
+          cp -r main/frontend/. site/
+          if [ "${{ steps.beta.outcome }}" = "success" ] && [ -d beta/frontend ]; then
+            mkdir -p site/beta
+            cp -r beta/frontend/. site/beta/
+          fi
+          ls site site/beta 2>/dev/null || true
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: site }
   deploy:
+    needs: build
     runs-on: ubuntu-latest
     environment: { name: github-pages, url: '${{ steps.d.outputs.page_url }}' }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
-        with: { path: frontend }
       - id: d
         uses: actions/deploy-pages@v4

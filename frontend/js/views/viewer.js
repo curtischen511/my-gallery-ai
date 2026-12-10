@@ -1,10 +1,11 @@
 // 大圖檢視：左右滑動、完整資訊、編輯、星級、最愛、下載、刪除
 import { h, svg, ICONS, sheet, toast, confirmDialog, stars, starInput, fmtDate, isImage, fileLabel, hasUnconfirmed } from '../ui.js';
 import { api } from '../api.js';
-import { store, catName, catSchema, ensureCategories, refreshHome } from '../store.js';
+import * as data from '../data.js';
+import { store, catName, catSchema, ensureCategories, categoriesNow, refreshHome } from '../store.js';
 import { thumbUrl, originalBlob, previewBlob } from '../media.js';
 import { runAi, reviewSuggestion, aiNameBtn } from './ai.js';
-import { cityInput, shopHelper, areaFromAddress } from '../place.js';
+import { cityInput, shopHelper, areaFromAddress, rememberCity, restaurantOf, setRestaurantCover } from '../place.js';
 
 let current = null; // { el, id, item, cleanup }
 
@@ -219,7 +220,7 @@ async function load(id) {
   c.nextBtn.hidden = i < 0 || i >= list.length - 1;
 
   // 先用縮圖立即顯示，再載入原圖
-  const seed = list[i];
+  const seed = list[i] || data.get(id);
   c.stage.querySelectorAll('img,.doc-ph,.vload').forEach(n => n.remove());
   const img = h('img', { alt: seed?.Title || '', draggable: false });
   img.addEventListener('load', () => c.zoom.refit());
@@ -231,7 +232,8 @@ async function load(id) {
 
   // 預覽圖與資料同時開始載入（不必等資料回來）
   const pvP = previewBlob(id).catch(() => ({ missing: true }));
-  const itemP = api('get', { id });
+  // 完整資料（含 AI 分析）向後端取得；離線或失敗時用本機資料
+  const itemP = api('get', { id }).catch(e => { const local = data.get(id); if (local) return local; throw e; });
   showLarge(id, img, seed, pvP, itemP);
 
   let item;
@@ -352,6 +354,13 @@ function renderInfo(item) {
         h('button.btn.sm', { on: { click: () => ungroup(item) } }, '移出這組')));
   }
 
+  // 美食：設為這家店小卡的封面
+  const rest = item.Category === 'food' ? restaurantOf(item.ID) : null;
+  const restBtn = rest && rest.count > 1 && rest.coverItemId !== item.ID
+    ? h('button.btn.sm', { on: { click: async () => {
+      try { await setRestaurantCover(item.ID, rest); restBtn.remove(); } catch (e) { toast(e.message, 'err'); }
+    } } }, svg(ICONS.cover), `設為「${rest.name}」封面`)
+    : null;
   const favBtn = h('button.btn.sm', { on: { click: () => save({ Is_Favorite: !item.Is_Favorite }) } },
     svg(ICONS.heart), item.Is_Favorite ? '取消最愛' : '加入最愛');
   if (item.Is_Favorite) favBtn.querySelector('svg').style.fill = 'currentColor';
@@ -365,7 +374,8 @@ function renderInfo(item) {
       h('button.btn.sm', { on: { click: () => openEditor(item) } }, svg(ICONS.edit), '編輯'),
       h('button.btn.sm', { on: { click: () => runAi(item, applied) } }, '✨ AI 分析'),
       item.AI_Analysis ? h('button.btn.sm', { on: { click: () => reviewSuggestion(item, item.AI_Analysis, applied) } }, '查看 AI 建議') : null,
-      h('button.btn.sm', { on: { click: setCover } }, svg(ICONS.cover), '設為封面'),
+      restBtn,
+      h('button.btn.sm', { on: { click: setCover } }, svg(ICONS.cover), `設為「${catName(item.Category)}」封面`),
       h('button.btn.sm.danger', { on: { click: remove } }, svg(ICONS.trash), '刪除')),
     groupBox,
     h('dl.kv', kv),
@@ -373,11 +383,9 @@ function renderInfo(item) {
 }
 
 async function browseGroup(item) {
-  try {
-    const { group, items } = await api('group.items', { id: item.Group_ID });
-    store.lastList = items.map(x => ({ ...x, Group_Title: group.Title }));
-    load(item.ID);
-  } catch (e) { toast(e.message, 'err'); }
+  const { group, items } = data.groupItems(item.Group_ID);
+  store.lastList = items.map(x => ({ ...x, Group_Title: group.Title }));
+  load(item.ID);
 }
 
 async function renameGroup(item) {
@@ -427,17 +435,23 @@ function applied(updated) {
   store.home = null;
 }
 
-async function save(fields) {
+/**
+ * 儲存欄位。base：要修改的收藏（編輯器傳入）；省略時為檢視器目前顯示的那張。
+ * 檢視器沒開（例如從上傳完成畫面直接編輯）也能儲存；檢視器正顯示同一張時一併更新畫面。
+ */
+async function save(fields, base) {
   const c = current;
-  const item = c.item;
+  const item = (base && c?.id === base.ID ? c.item : base) || c?.item;
   if (!item) return;
-  try {
-    const updated = await api('update', { id: item.ID, version: item.Version, fields });
-    if (c.id !== item.ID) return;
-    c.item = updated;
-    renderInfo(updated);
+  const showing = () => c && c === current && c.id === item.ID;
+  const shown = updated => {
+    if (showing()) { c.item = updated; renderInfo(updated); }
     syncLists(updated);
     store.home = null;
+  };
+  try {
+    const updated = await api('update', { id: item.ID, version: item.Version, fields });
+    shown(updated);
     return updated;
   } catch (e) {
     if (e.code === 'CONFLICT') {
@@ -446,10 +460,10 @@ async function save(fields) {
         '這筆收藏剛在其他裝置被修改。要以您目前的修改覆蓋嗎？選「取消」會載入最新版本。', { okText: '覆蓋' });
       if (ok) {
         const updated = await api('update', { id: item.ID, fields, force: true });
-        c.item = updated; renderInfo(updated); syncLists(updated);
+        shown(updated);
         return updated;
       }
-      if (latest) { c.item = latest; renderInfo(latest); syncLists(latest); }
+      if (latest) shown(latest);
     } else toast(e.message, 'err');
   }
 }
@@ -533,7 +547,7 @@ export function openEditor(item) {
     } catch (e) { toast(e.message, 'err'); }
     finally { titleAi.disabled = false; titleAi.textContent = '✨ AI 依圖片取名'; }
   };
-  const catSel = h('select', store.categories.map(c => h('option', { value: c.id, selected: c.id === category }, c.name)));
+  const catSel = h('select', categoriesNow().map(c => h('option', { value: c.id, selected: c.id === category }, c.name)));
   const eventDate = inp(item.Event_Date, 'date');
   const country = inp(item.Country), city = cityInput(item.City), loc = inp(item.Location);
   const tags = inp(item.Tags ? item.Tags.split(',').join(', ') : '');
@@ -595,6 +609,7 @@ export function openEditor(item) {
     const w = wraps[key];
     if (w) { w.classList.remove('unconfirmed'); const c = w.querySelector('label.hint input'); if (c) c.checked = false; }
   };
+  city.addEventListener('change', () => { confirmField('City'); rememberCity(city.value); }); // 親自點選縣市 = 已確認
   catSel.onchange = () => { category = catSel.value; renderExtra(); };
   renderExtra();
 
@@ -603,7 +618,8 @@ export function openEditor(item) {
     h('div.field', h('label', '標題'), title, titleAi),
     h('div.field-row', field('分類', catSel), field('事件／拍攝日期', eventDate, 'Event_Date')),
     field('喜好星級', starInput(rating, v => { rating = v; })),
-    h('div.field-row', field('國家', country, 'Country'), (wraps.City = field('縣市', city, 'City'))),
+    (wraps.City = field('縣市', city, 'City')),
+    field('國家', country, 'Country'),
     field('地點／地址', loc, 'Location'),
     extraBox,
     field('標籤（以逗號分隔）', tags),
@@ -620,7 +636,7 @@ export function openEditor(item) {
       Extra: extra, Field_Status: fs,
     };
     if (item.Status === 'pending_review' && !Object.values(fs).includes('unconfirmed')) fields.Status = 'active';
-    const updated = current ? await save(fields) : null;
+    const updated = await save(fields, item);
     saveBtn.disabled = false;
     if (updated) {
       s.close();

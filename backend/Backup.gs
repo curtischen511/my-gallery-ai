@@ -49,6 +49,8 @@ function backupRestore_(p) {
     Object.keys(SHEETS).forEach(invalidateTable_);
     // 檔案位置與資料列狀態一致化
     reconcileFiles_();
+    // 還原會讓 Updated_At 倒退：通知各裝置整份重新同步
+    bumpDataEpoch_();
     return { ok: true, safetyBackup: safety };
   });
 }
