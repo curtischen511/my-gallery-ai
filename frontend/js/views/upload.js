@@ -2,13 +2,13 @@ import { h, svg, ICONS, CAT_EMOJI, toast, starInput, confirmDialog, sheet } from
 import { ACCEPT, CONFIG } from '../config.js';
 import { store, ensureCategories, categoriesNow } from '../store.js';
 import { enqueue, onQueueChange, retry, remove, clearDone, clearUnfinished, replaceFile, thumbBlob,
-  queueItems, queueReady, inMemory, isSafe, resizeGroup } from '../uploader.js';
-import { cityInput, shopHelper, areaInput, rememberCity, fill } from '../place.js';
+  queueItems, queueReady, inMemory, isSafe, resizeGroup, retryCovers } from '../uploader.js';
+import { cityInput, shopHelper, areaInput, rememberCity, fill, tagPicker, rememberTags } from '../place.js';
 import { exifDate } from '../media.js';
 import { normShop, TW_CITIES } from '../geo.js';
 import * as data from '../data.js';
 import { draft, loadDraft, scheduleSave, saveNow, addDraftFile, removeDraftFile, dropDraftFiles, resetFields,
-  discardDraft, readDraftFile, returnToDraft } from '../draft.js';
+  discardDraft, readDraftFile, returnToDraft, coverOf, moveDraftFile, setDraftOrder } from '../draft.js';
 import { openViewer, openEditor } from './viewer.js';
 
 const LAST_CAT = 'mg_last_cat';
@@ -44,6 +44,7 @@ export async function resumeUploads() {
   await queueReady;
   await loadDraft();
   watchHeld();
+  retryCovers().catch(() => {}); // 上次沒設定成功的組合封面（V2.0-B5）
   if (draft.submitting) await runSubmit();
 }
 
@@ -75,7 +76,8 @@ function runSubmit() {
         await saveNow(); notify(); continue;
       }
       const [r] = await enqueue([file], s.category, s.meta,
-        { ai: s.ai, group: s.group, groupOrder: s.order[id], groupSize: s.n, batchId: s.batchId, draftId: id });
+        { ai: s.ai, group: s.group, groupOrder: s.order[id], groupSize: s.n, batchId: s.batchId, draftId: id,
+          groupCover: !!s.group && s.coverId === id });
       s.ids.shift();
       if (r.persisted || r.it?.rejected) { memFiles.delete(id); await dropDraftFiles([id]); }
       else if (r.it && inMemory(r.it.uploadId) && !r.it.lost) s.held.push(id);
@@ -173,6 +175,7 @@ export async function renderUpload(view, query, ctx = {}) {
   const catOf = (id = draft.category) => categoriesNow().find(c => c.id === id);
   const catLabel = (id = draft.category) => (CAT_EMOJI[id] || '') + ' ' + (catOf(id)?.name || id);
   const isFood = () => draft.category === 'food';
+  const groupNow = () => (draft.group ?? groupDefault(draft.category)); // 第 ③ 步之前還沒決定時用預設
   const maxStep = () => (draft.step === 5 ? 5 : !draft.category ? 1 : !draft.files.length ? 2 : 4);
   const go = n => { draft.step = Math.min(n, maxStep()); render(); scroller?.scrollTo({ top: 0 }); scheduleSave(); };
   // 表單任何變更都自動存草稿（各欄位自己的事件先更新 draft.f，這裡再排程寫入）
@@ -198,37 +201,202 @@ export async function renderUpload(view, query, ctx = {}) {
   /* ---------- 選檔 ---------- */
   const camInput = h('input', { type: 'file', accept: 'image/*', capture: 'environment', hidden: true });
   const picker = h('input', { type: 'file', accept: ACCEPT, multiple: true, hidden: true });
+  // 一次選很多張時（V2.0-B5 速度優化）：逐張處理並顯示「正在加入 3／20 張」，期間停用選圖按鈕；
+  // 每張之間讓出主執行緒，畫面不會凍住；位元組只讀一次（以前讀兩次）
+  let adding = null; // { done, total }
+  const addingBox = h('div.adding', { role: 'status', 'aria-live': 'polite' });
+  const paintAdding = () => {
+    addingBox.hidden = !adding;
+    if (!adding) return;
+    fill(addingBox, h('div', h('b', `正在加入照片 ${adding.done}／${adding.total} 張…`), h('span.muted', '請稍候，不要關閉 App')),
+      h('div.progress', h('i', { style: { width: Math.round(adding.done / adding.total * 100) + '%' } })));
+    view.querySelectorAll('.dropzone button, .step-nav .btn.primary').forEach(b => { b.disabled = true; }); // 加入中不可按「下一步」
+  };
+  const yieldUI = () => new Promise(r => setTimeout(r, 0));
   const onFiles = async list => {
     list = [...(list || [])];
-    if (!list.length) return;
+    if (!list.length || adding) return;
     const wasEmpty = !draft.files.length;
     let memOnly = false;
-    for (const file of list) {
-      if (file.size > CONFIG.MAX_FILE_SIZE) { toast(`${file.name} 超過 200MB，無法上傳`, 'err'); continue; }
-      try {
-        // 立刻複製位元組：iOS 的暫存檔之後可能被清掉；同時存進草稿（關閉 App 後仍在）
-        const buf = await file.arrayBuffer();
-        const copy = new File([buf], file.name || 'photo.jpg', { type: file.type, lastModified: file.lastModified });
-        if (await addDraftFile(copy, CONFIG.MAX_FILE_SIZE) === 'memory') memOnly = true;
-      } catch (e) { toast(`無法讀取 ${file.name}：${e.message}`, 'err'); }
+    adding = { done: 0, total: list.length };
+    paintAdding();
+    try {
+      for (const file of list) {
+        await yieldUI();
+        if (file.size > CONFIG.MAX_FILE_SIZE) { toast(`${file.name} 超過 200MB，無法上傳`, 'err'); adding.done++; paintAdding(); continue; }
+        try {
+          // 立刻複製位元組：iOS 的暫存檔之後可能被清掉；同時存進草稿（關閉 App 後仍在）
+          const buf = await file.arrayBuffer();
+          const copy = new File([buf], file.name || 'photo.jpg', { type: file.type, lastModified: file.lastModified });
+          if (await addDraftFile(copy, CONFIG.MAX_FILE_SIZE, buf) === 'memory') memOnly = true;
+        } catch (e) { toast(`無法讀取 ${file.name}：${e.message}`, 'err'); }
+        adding.done++;
+        paintAdding();
+      }
+    } finally {
+      adding = null;
+      paintAdding();
     }
     if (memOnly) toast('手機空間不足：部分照片只暫存在記憶體，關閉 App 前請完成上傳', 'err');
     const firstImg = draft.files.find(x => x.isImg);
     if (firstImg && !draft.firstDate) draft.firstDate = await exifDate(firstImg.file).catch(() => '') || '';
     await saveNow();
     if (!view.isConnected) return;
-    if (wasEmpty && draft.files.length) go(3); else render();
+    // 只選 1 張：直接到 ③ 填資料；一次選 2 張以上：停在 ②，讓使用者看到排序與組合封面（B 完成審查 🟠）
+    if (wasEmpty && draft.files.length === 1) go(3); else render();
   };
   camInput.onchange = () => { onFiles(camInput.files); camInput.value = ''; };
   picker.onchange = () => { onFiles(picker.files); picker.value = ''; };
 
-  const stageThumb = (x, i, small) => {
-    const ph = () => h('div.stage-ph', x.isImg ? '🖼️' : '📄', small ? null : h('small', x.file.name));
-    let img = ph();
-    if (x.url) { img = h('img', { src: x.url, alt: '' }); img.onerror = () => img.replaceWith(ph()); }
-    return h('div.stage-item', img, small ? null : h('button.stage-x', { type: 'button', 'aria-label': '移除這張',
-      on: { click: async e => { e.currentTarget.disabled = true; await removeDraftFile(x.id); render(); saveNow(); } } }, '×'));
+  // 草稿縮圖：小縮圖在背景產生（draft.js），產生好之前顯示圖示；產生好時只換掉這一張的圖，不重畫整頁
+  const stageImg = (x, small) => {
+    const ph = () => h('div.stage-ph', x.isImg && !x.thumbFailed ? '⏳' : x.isImg ? '🖼️' : '📄', small ? null : h('small', x.file.name));
+    if (!x.url) { const p = ph(); p.dataset.thumbFor = x.id; return p; }
+    const img = h('img', { src: x.url, alt: '', draggable: false });
+    img.onerror = () => img.replaceWith(ph());
+    return img;
   };
+  const onDraftThumb = e => {
+    const x = draft.files.find(f => f.id === e.detail);
+    if (!x) return;
+    view.querySelectorAll(`[data-thumb-for="${e.detail}"]`).forEach(el => el.replaceWith(stageImg(x, !el.querySelector('small'))));
+  };
+  window.addEventListener('mg:draft-thumb', onDraftThumb);
+
+  // 螢幕閱讀器播報（排序、設封面後）
+  const live = h('div.sr-only', { role: 'status', 'aria-live': 'polite' });
+  const announce = msg => { live.textContent = ''; setTimeout(() => { live.textContent = msg; }, 50); };
+
+  const multi = () => draft.files.length > 1;
+  const coverBadge = id => (multi() && coverOf() === id ? h('span.stage-cover', '封面') : null);
+  // 小縮圖（第 ③、④ 步）：封面不在前 8 張時，把封面那張放在最前面，確認時看得到（B 審查 R8）
+  const stripThumbs = () => {
+    const list = draft.files.slice(0, 8);
+    const c = draft.files.find(x => x.id === coverOf());
+    if (multi() && draft.group && c && !list.includes(c)) list.unshift(c);
+    return list.map(x => h('div.stage-item', stageImg(x, true), draft.group ? coverBadge(x.id) : null));
+  };
+  const removeBtn = x => h('button.stage-x', { type: 'button', 'aria-label': `移除第 ${draft.files.indexOf(x) + 1} 張`,
+    on: { click: async e => { e.currentTarget.disabled = true; await removeDraftFile(x.id); render(); saveNow(); } } }, '×');
+
+  // 第 ② 步的一格：縮圖（點一下設封面、長按拖曳）＋下方 ‹ › 按鈕（拖曳的備援，也給螢幕閱讀器用）
+  const stageCell = (x, i, n) => {
+    const move = (dir) => h('button.stage-mv', {
+      type: 'button', disabled: dir < 0 ? i === 0 : i === n - 1, 'data-mv': String(dir),
+      'aria-label': `第 ${i + 1} 張往${dir < 0 ? '前' : '後'}移`,
+      on: { click: () => {
+        if (!moveDraftFile(x.id, i + dir)) return;
+        render(); saveNow();
+        announce(`已移到第 ${i + dir + 1} 張`);
+        // 焦點留在同一張照片的按鈕上（到邊緣時改到另一顆）
+        const cell = view.querySelector(`.stage-cell[data-id="${x.id}"]`);
+        (cell?.querySelector(`[data-mv="${dir}"]:not(:disabled)`) || cell?.querySelector('.stage-mv:not(:disabled)'))?.focus();
+      } } }, dir < 0 ? '‹' : '›');
+    // 縮圖本身是一顆按鈕（點一下設封面），× 是旁邊的另一顆按鈕，不巢狀（B 完成審查）
+    const pick = n > 1
+      ? h('button.stage-pick', { type: 'button', 'aria-label': `第 ${i + 1} 張${coverOf() === x.id ? '（組合封面）' : '，點一下設為組合封面'}` },
+        stageImg(x), h('span.stage-n', String(i + 1)), coverBadge(x.id))
+      : stageImg(x);
+    return h('div.stage-cell', { 'data-id': x.id },
+      h('div.stage-item', pick, removeBtn(x)),
+      n > 1 ? h('div.stage-ctl', move(-1), move(1)) : null);
+  };
+  const setCover = id => {
+    if (coverOf() === id) return;
+    draft.cover = id; render(); saveNow();
+    view.querySelector(`.stage-cell[data-id="${id}"] .stage-pick`)?.focus();
+    announce(`第 ${draft.files.findIndex(x => x.id === id) + 1} 張設為組合封面`);
+  };
+
+  /* 長按拖曳排序（手機長按 0.3 秒、滑鼠按住移動）
+   * - 長按前手指移動超過 8px 視為捲動，取消拖曳（C 審查 #4、B 審查）
+   * - 拖曳中以非 passive 的 touchmove 阻止頁面捲動；pointercancel 時放回原位；阻擋長按選單
+   * - 拖到畫面上下緣自動捲動；拖曳期間暫停整頁重畫（C 審查 R7）
+   * - 拖曳結束後抑制緊接著的 click，不會順便把那張設成封面
+   * - 被拖的那格永遠不移出畫面（改移動其他格），pointer capture 與 touch 事件目標不會失效（C 完成審查 🟠）；
+   *   放開／取消另在 window 監聽，手指在縮圖區外放開也能結束；縮圖區離開畫面時自動結束 */
+  let sorting = null;       // 拖曳中的狀態
+  let renderLater = false;  // 拖曳期間被要求重畫：結束後補畫
+  let swallowClick = false;
+  let endSort = () => {};   // 離開頁面時結束拖曳
+  function enableSort(grid) {
+    let press = null;
+    const cells = () => [...grid.querySelectorAll('.stage-cell')];
+    const renumber = () => cells().forEach((c, k) => { const b = c.querySelector('.stage-n'); if (b) b.textContent = String(k + 1); });
+    const begin = () => {
+      const p = press; if (!p) return;
+      clearTimeout(p.timer);
+      sorting = { cell: p.cell, pid: p.pid, start: cells().map(c => c.dataset.id), moved: false, x: p.x, y: p.y };
+      p.cell.classList.add('dragging'); grid.classList.add('sorting');
+      try { p.cell.setPointerCapture(p.pid); } catch { /* ignore */ }
+      window.addEventListener('pointerup', onUp, true);
+      window.addEventListener('pointercancel', onCancel, true);
+      navigator.vibrate?.(12);
+      autoScroll();
+    };
+    const onUp = e => { if (sorting && e.pointerId === sorting.pid) finish(true); };
+    const onCancel = e => { if (sorting && e.pointerId === sorting.pid) finish(false); };
+    const finish = commit => {
+      clearTimeout(press?.timer); press = null;
+      window.removeEventListener('pointerup', onUp, true);
+      window.removeEventListener('pointercancel', onCancel, true);
+      const st = sorting; if (!st) return;
+      sorting = null;
+      if (!grid.isConnected) return; // 已離開上傳頁
+      st.cell.classList.remove('dragging'); grid.classList.remove('sorting');
+      swallowClick = true; setTimeout(() => { swallowClick = false; }, 350);
+      const ids = cells().map(c => c.dataset.id);
+      if (commit && st.moved && ids.join() !== st.start.join()) { setDraftOrder(ids); saveNow(); }
+      renderLater = false;
+      render(); // 取消時以 draft.files（未改變）重畫，自然放回原位
+    };
+    endSort = () => finish(false);
+    function autoScroll() {
+      if (!sorting) return;
+      if (!grid.isConnected) { finish(false); return; }
+      const edge = 70, y = sorting.y, H = window.innerHeight;
+      const dy = y < edge + 60 ? -10 : y > H - edge - 80 ? 10 : 0; // 頂部標題、底部導覽列也算邊緣
+      if (dy && scroller) { scroller.scrollBy(0, dy); place(); }
+      requestAnimationFrame(autoScroll);
+    }
+    function place() {
+      const st = sorting; if (!st) return;
+      const over = document.elementFromPoint(st.x, st.y)?.closest('.stage-cell');
+      if (!over || over === st.cell || over.parentNode !== grid) return;
+      const list = cells();
+      const from = list.indexOf(st.cell), to = list.indexOf(over);
+      // 不移動被拖的那格：把中間的格子搬到它的另一側（結果與把它插到目標位置相同）
+      if (from < to) list.slice(from + 1, to + 1).forEach(c => grid.insertBefore(c, st.cell));
+      else { const ref = st.cell.nextSibling; list.slice(to, from).forEach(c => grid.insertBefore(c, ref)); }
+      st.moved = true;
+      renumber();
+    }
+    grid.addEventListener('pointerdown', e => {
+      if (sorting || draft.files.length < 2) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      const cell = e.target.closest('.stage-cell');
+      if (!cell || e.target.closest('.stage-x, .stage-mv')) return;
+      press = { cell, pid: e.pointerId, x: e.clientX, y: e.clientY, mouse: e.pointerType === 'mouse' };
+      if (!press.mouse) press.timer = setTimeout(begin, 300);
+    });
+    grid.addEventListener('pointermove', e => {
+      if (sorting) { if (e.pointerId !== sorting.pid) return; sorting.x = e.clientX; sorting.y = e.clientY; place(); return; }
+      if (!press || e.pointerId !== press.pid) return;
+      const d = Math.hypot(e.clientX - press.x, e.clientY - press.y);
+      if (press.mouse && d > 6) begin();
+      else if (!press.mouse && d > 8) { clearTimeout(press.timer); press = null; } // 手指在滑動：交給頁面捲動
+    });
+    grid.addEventListener('pointerup', () => { if (!sorting) { clearTimeout(press?.timer); press = null; } });
+    grid.addEventListener('pointercancel', () => { if (!sorting) { clearTimeout(press?.timer); press = null; } });
+    grid.addEventListener('touchmove', e => { if (sorting) e.preventDefault(); }, { passive: false });
+    grid.addEventListener('contextmenu', e => { if (press || sorting) e.preventDefault(); });
+    grid.addEventListener('click', e => {
+      const pick = e.target.closest('.stage-pick');
+      if (!pick) return;
+      if (swallowClick) { e.preventDefault(); return; }
+      setCover(pick.closest('.stage-cell').dataset.id);
+    });
+  }
   const nav = (back, next) => h('div.step-nav', back || h('span'), next || h('span'));
   const backBtn = (label, n) => h('button.btn', { type: 'button', on: { click: () => go(n) } }, '← ' + label);
   const nextBtn = (label, onClick, disabled) => h('button.btn.primary', { type: 'button', disabled, on: { click: onClick } }, label);
@@ -251,6 +419,9 @@ export async function renderUpload(view, query, ctx = {}) {
   /* ---------- ② 照片 ---------- */
   function step2() {
     const n = draft.files.length;
+    const grid = h('div.stage-grid', draft.files.map((x, i) => stageCell(x, i, n)));
+    enableSort(grid);
+    queueMicrotask(paintAdding);
     const drop = h('div.dropzone',
       svg(ICONS.image), h('div', h('b', n ? '再加幾張？' : '拍照或選擇圖片')),
       h('div.muted', { style: { fontSize: '13px' } }, '支援 JPG、PNG、WEBP、PDF、PPT、PPTX，可一次選多張'),
@@ -262,8 +433,12 @@ export async function renderUpload(view, query, ctx = {}) {
     drop.addEventListener('drop', e => onFiles(e.dataTransfer.files));
     return [
       h('h2.step-title', `加入${catLabel()}的照片`),
-      n ? h('div.muted', { style: { fontSize: '13px', marginBottom: '8px' } }, `已選 ${n} 張（點 × 可移除）`) : null,
-      n ? h('div.stage-grid', draft.files.map((x, i) => stageThumb(x, i))) : null,
+      n ? h('div.muted.stage-help', n > 1
+        ? [`已選 ${n} 張・`, h('b', '長按拖曳'), '或按 ‹ › 調整順序，',
+          h('b', '點照片設為組合封面'), groupNow() ? '' : '（下一步打開「合併成一組」才會用到）']
+        : `已選 ${n} 張（點 × 可移除）`) : null,
+      n ? grid : null,
+      addingBox,
       drop,
       nav(backBtn('換分類', 1), nextBtn(n ? `下一步：填資料（${n} 張）→` : '下一步 →', () => go(3), !n)),
     ];
@@ -275,7 +450,7 @@ export async function renderUpload(view, query, ctx = {}) {
     const n = draft.files.length;
     const bind = (el, key, ev = 'input') => { el.addEventListener(ev, () => { f[key] = el.value; }); return el; };
     const text = (key, placeholder, type = 'text') => bind(h('input', { type, value: f[key], placeholder }), key);
-    const strip = h('div.stage-strip', draft.files.slice(0, 8).map((x, i) => stageThumb(x, i, true)),
+    const strip = h('div.stage-strip', stripThumbs(),
       h('button.link', { type: 'button', on: { click: () => go(2) } }, n > 8 ? `共 ${n} 張・修改` : '＋ 加／移除照片'));
 
     // 縣市（點按鈕）與區域（依縣市列出收藏過的）
@@ -290,28 +465,43 @@ export async function renderUpload(view, query, ctx = {}) {
     syncCountry();
 
     const date = text('date', '', 'date');
-    const dateHint = draft.firstDate ? `留空：每張使用照片的拍攝日期（第一張是 ${draft.firstDate}）` : '留空：使用照片的拍攝日期';
+    const dateHint = draft.firstDate ? `留空：每張使用照片的拍攝日期（例：${draft.firstDate}）` : '留空：使用照片的拍攝日期';
     const rating = starInput(f.rating, v => { f.rating = v; });
     const fav = h('input', { type: 'checkbox', checked: f.favorite, on: { change: () => { f.favorite = fav.checked; } } });
     if (draft.ai === null) draft.ai = aiDefault(draft.category);
+    if (n > 1 && draft.group === null) draft.group = groupDefault(draft.category); // AI 說明要先知道是否合併
     const ai = h('input', { type: 'checkbox', checked: draft.ai, on: { change: () => {
       draft.ai = ai.checked; localStorage.setItem(AI_PREF + draft.category, ai.checked ? '1' : '0');
     } } });
     const aiSwitch = h('label.switch.ai-switch',
       h('span', isFood() ? '✨ 不確定的交給 AI 辨識' : '✨ 上傳後讓 AI 分析', h('br'),
-        h('small.muted', isFood() ? '店名、菜色、類型、縣市沒填的話，AI 會從照片推測（標成「待確認」）' : '照片會傳送給 Google Gemini 辨識標題、標籤與內容')), ai);
+        h('small.muted', (isFood() ? '店名、菜色、類型、縣市沒填的話，AI 會從照片推測（標成「待確認」）。AI 也會補上幾個標籤（不會刪掉你填的）'
+          : '照片會傳送給 Google Gemini 辨識標題、標籤與內容；你填的標籤會保留')
+          + (n > 1 && draft.group ? '。合併成一組時，AI 以組合封面那張辨識' : ''))), ai);
 
     let groupBox = null;
     if (n > 1) {
       if (draft.group === null) draft.group = groupDefault(draft.category);
-      const gName = text('groupName', '組合名稱（選填，例：2026 年度簡報）');
-      gName.hidden = !draft.group;
+      const gName = text('groupName', '選填，例：2026 年度簡報');
+      const coverNo = draft.files.findIndex(x => x.id === coverOf()) + 1;
+      const coverLine = h('div.hint.cover-line', `組合封面：第 ${coverNo} 張・`,
+        h('button.link', { type: 'button', on: { click: () => go(2) } }, '回第 ② 步更換'));
+      gName.hidden = coverLine.hidden = !draft.group;
       const g = h('input', { type: 'checkbox', checked: draft.group, on: { change: () => {
-        draft.group = g.checked; localStorage.setItem(GROUP_PREF + draft.category, g.checked ? '1' : '0'); gName.hidden = !g.checked;
+        draft.group = g.checked; localStorage.setItem(GROUP_PREF + draft.category, g.checked ? '1' : '0');
+        gName.hidden = coverLine.hidden = !g.checked;
+        render(); // 縮圖列的「封面」標記、AI 說明跟著更新
       } } });
+      const gNameField = field('組合名稱', gName);
+      gNameField.hidden = !draft.group;
+      g.addEventListener('change', () => { gNameField.hidden = !g.checked; });
       groupBox = h('div', h('label.switch', h('span', `📚 這 ${n} 張合併成一組`, h('br'),
-        h('small.muted', '例如同一份簡報的多頁：圖庫顯示成一張卡、放在同一個 Drive 資料夾')), g), gName);
+        h('small.muted', '例如同一份簡報的多頁：圖庫顯示成一張卡、放在同一個 Drive 資料夾')), g), coverLine, gNameField);
     }
+
+    // 標籤：輸入框＋最近用過／這個分類常用的標籤一點帶入（V2.0-B5）
+    const tagsIn = text('tags', isFood() ? '以逗號或空白分隔，例：拉麵, 宵夜' : '以逗號或空白分隔，例：配色, 簡約');
+    const tagsField = field('標籤', h('div', tagsIn, tagPicker(tagsIn, draft.category, v => { f.tags = v; scheduleSave(); })));
 
     const common = [
       field('日期', date, dateHint),
@@ -327,7 +517,7 @@ export async function renderUpload(view, query, ctx = {}) {
         h('div.form',
           field('標題', text('title', n > 1 ? '留空則使用檔名（套用到每一張）' : '留空則使用檔名')),
           field('縣市', city), countryField,
-          field('標籤', text('tags', '以逗號分隔，例：配色, 簡約')),
+          tagsField,
           ...common),
         nav(backBtn('上一步', 2), nextBtn('下一步：確認 →', () => go(4))),
       ];
@@ -379,6 +569,7 @@ export async function renderUpload(view, query, ctx = {}) {
         field('縣市', city), countryField,
         field('區域', area),
         field('地址', addr),
+        tagsField,
         ...common),
       nav(backBtn('上一步', 2), nextBtn('下一步：確認 →', () => go(4))),
     ];
@@ -390,13 +581,13 @@ export async function renderUpload(view, query, ctx = {}) {
     const n = draft.files.length;
     const rows = [
       ['分類', catLabel()],
-      ['照片', `${n} 張` + (n > 1 && draft.group ? `，合併成一組${f.groupName ? `「${f.groupName}」` : ''}` : '')],
+      ['照片', `${n} 張` + (n > 1 && draft.group ? `，合併成一組${f.groupName ? `「${f.groupName}」` : ''}，組合封面：第 ${draft.files.findIndex(x => x.id === coverOf()) + 1} 張` : '')],
       isFood() ? ['店名', f.shop] : ['標題', f.title],
       ['縣市', [f.city, f.country && !TW_CITIES.includes(f.city) ? f.country : ''].filter(Boolean).join('，')],
       isFood() ? ['區域', f.area] : null,
       isFood() ? ['地址', f.address] : null,
       ['日期', f.date || '照片拍攝日期'],
-      !isFood() ? ['標籤', f.tags] : null,
+      ['標籤', f.tags],
       ['星級', f.rating ? '★'.repeat(f.rating) : ''],
       ['我的最愛', f.favorite ? '是' : ''],
       ['AI 辨識', draft.ai ? '開啟' : '關閉'],
@@ -406,7 +597,7 @@ export async function renderUpload(view, query, ctx = {}) {
     return [
       h('h2.step-title', '確認收藏內容'),
       h('div.muted.step-sub', '按「確認收藏並上傳」之前，不會上傳任何照片。'),
-      h('div.stage-strip', draft.files.slice(0, 8).map((x, i) => stageThumb(x, i, true))),
+      h('div.stage-strip', stripThumbs()),
       h('dl.confirm-list', rows.map(([k, v]) => [h('dt', k), h('dd', v)])),
       warn,
       nav(backBtn('修改資料', 3), nextBtn(`確認收藏並上傳 ${n} 張`, start)),
@@ -456,21 +647,23 @@ export async function renderUpload(view, query, ctx = {}) {
     // D-B：只送出這個分類適用、且在確認頁看得到的欄位（換分類前填的資料留在草稿，不會被送出）
     const meta = {
       title: food ? '' : f.title.trim(), eventDate: f.date, city: f.city.trim(), country: f.country.trim(),
-      tags: food ? '' : f.tags, rating: f.rating, favorite: f.favorite, extra,
+      tags: f.tags, rating: f.rating, favorite: f.favorite, extra,
     };
     const groupTitle = f.groupName.trim() || (food ? f.shop.trim() : f.title.trim());
     const batchId = 'B' + crypto.randomUUID().replace(/-/g, '').slice(0, 16);
     const entries = draft.files.slice();
     const ids = entries.map(x => x.id);
-    const prev = { f: draft.f, group: draft.group, firstDate: draft.firstDate, batch: draft.batch, submitting: draft.submitting, volatile: draft.volatile };
+    const prev = { f: draft.f, group: draft.group, firstDate: draft.firstDate, cover: draft.cover, batch: draft.batch, submitting: draft.submitting, volatile: draft.volatile };
+    const coverId = asGroup ? coverOf() : '';
+    const coverOrder = asGroup ? ids.indexOf(coverId) + 1 : 0;
 
     draft.submitting = {
       batchId, category, meta, ai: !!draft.ai, n,
       group: asGroup ? { id: 'S' + crypto.randomUUID().replace(/-/g, '').slice(0, 16), title: groupTitle } : null,
-      order: Object.fromEntries(ids.map((id, i) => [id, i + 1])), ids, held: [],
-      form: { f: draft.f, group: draft.group, ai: draft.ai, firstDate: draft.firstDate }, // 整批失敗時還原用
+      order: Object.fromEntries(ids.map((id, i) => [id, i + 1])), ids, held: [], coverId,
+      form: { f: draft.f, group: draft.group, ai: draft.ai, firstDate: draft.firstDate, cover: draft.cover }, // 整批失敗時還原用
     };
-    draft.batch = { id: batchId, category, n, group: asGroup, groupTitle: asGroup ? groupTitle : '' };
+    draft.batch = { id: batchId, category, n, group: asGroup, groupTitle: asGroup ? groupTitle : '', coverOrder };
     entries.forEach(x => memFiles.set(x.id, x.file));
     seen.clear();
     resetFields(5);
@@ -483,6 +676,7 @@ export async function renderUpload(view, query, ctx = {}) {
       return;
     }
     rememberCity(f.city);
+    rememberTags(f.tags, category);
     localStorage.setItem(LAST_CAT, category);
     render();
     scroller?.scrollTo({ top: 0 });
@@ -526,14 +720,34 @@ export async function renderUpload(view, query, ctx = {}) {
     const bad = problems + notSent;
     const headText = !queueLoaded ? '讀取中…'
       : !list.length && !adding ? (notSent ? `這一批沒有照片上傳成功（${notSent} 張沒有上傳）` : '這一批的上傳紀錄已從清單清除')
-      : allDone ? (bad ? `完成 ${okItems.length} 張，${bad} 張需要處理` : `✓ 全部完成（${okItems.length} 張）`)
+      : allDone ? (bad ? `完成 ${okItems.length} 張，${bad} 張需要處理`
+        : `✓ 全部完成（${okItems.length} 張）` + (list.some(it => it.coverPending) ? '・組合封面待設定' : ''))
         : adding ? `正在加入上傳：${list.length}／${expected} 張` : `進行中：${finishedN}／${total} 張`;
     const head = h('div.batch-head',
       h('div', h('b', headText), h('span.muted', allDone ? '' : `${pct}%`)),
       list.length ? h('div.progress', h('i', { style: { width: (allDone && !bad ? 100 : pct) + '%' } })) : null);
     const rows = list.map((it, i) => batchRow(it, st[i]));
     if (adding) for (let k = list.length; k < expected; k++) rows.push(h('div.q-item', h('div.qthumb.qph', '⏳'), h('div.qtext', h('b', '正在準備…'))));
+    // 組合封面（V2.0-B5）：封面那張沒上傳成功或設定失敗時，依原因說明並提供補救（B 審查 R4）
+    let coverNote = null;
+    if (b.group && b.coverOrder > 1 && queueLoaded && !adding) {
+      const ci = list.find(it => it.groupCover);
+      const fix = '可在圖庫開啟想要的照片，按「設為組合封面」。';
+      if (!ci && allDone) coverNote = h('div.notice', `組合封面改用排序最前面的照片：你選的第 ${b.coverOrder} 張沒有上傳（放回草稿或找不到）。${fix}`);
+      else if (ci && ci.state === 'duplicate') coverNote = h('div.notice', `組合封面改用排序最前面的照片：你選的那張已經收藏過，沒有再上傳。${fix}`);
+      else if (ci && ci.state === 'error') coverNote = h('div.notice', `組合封面那張上傳失敗，重試成功後會自動設為封面。`);
+      else if (ci && ci.coverSkipped) coverNote = h('div.notice', '組合封面已經在別處改過，保留你後來選的封面。');
+      else if (ci && ci.coverPending) {
+        coverNote = h('div.notice.warn', `組合封面還沒設定成功（${ci.coverError || '網路問題'}），照片都已收藏。`,
+          h('button.btn.sm', { type: 'button', on: { click: async ev => {
+            if (!navigator.onLine) { toast('目前沒有網路，連線後會自動重試設定封面', 'err'); return; }
+            ev.currentTarget.disabled = true; await retryCovers({ manual: true, uploadId: ci.uploadId }); renderBatch();
+            if (ci.coverPending) toast('組合封面仍無法設定，請稍後再試，或在圖庫開啟照片按「設為組合封面」', 'err');
+          } } }, '重試設定封面'), ` 或${fix}`);
+      }
+    }
     const notes = [
+      coverNote,
       heldN ? h('div.notice.warn', `⚠️ 手機空間不足：${heldN} 張照片只在記憶體中，上傳完成前請不要關閉 App。照片也仍保留在草稿裡。`) : null,
       b.returned ? h('div.notice.warn', `${b.returned} 張照片無法加入上傳，已放回草稿（照片沒有遺失），可以稍後再試。`) : null,
       b.missing ? h('div.notice.warn', `${b.missing} 張照片在手機上找不到（App 在儲存前被關閉），沒有上傳，請重新選擇。`) : null,
@@ -557,6 +771,7 @@ export async function renderUpload(view, query, ctx = {}) {
   }
 
   function render() {
+    if (sorting) { renderLater = true; return; } // 拖曳中不重畫（結束時會補畫）
     const cur = draft.step;
     const max = maxStep();
     steps.replaceChildren(...STEP_NAMES.map((name, i) => {
@@ -593,7 +808,7 @@ export async function renderUpload(view, query, ctx = {}) {
   render();
   if (!store.categories.length) ensureCategories({ signal: ctx.signal }).then(() => { if (view.isConnected) render(); }).catch(() => {});
 
-  view.append(steps, notices, body, camInput, picker, queueSec);
+  view.append(steps, notices, body, camInput, picker, queueSec, live);
 
   const off = onQueueChange(items => {
     queueNow = items;
@@ -647,6 +862,8 @@ export async function renderUpload(view, query, ctx = {}) {
     window.removeEventListener('pagehide', saveNow);
     window.removeEventListener('mg:draft-save', onDraftSave);
     window.removeEventListener('mg:draft-change', onDraftChange);
+    window.removeEventListener('mg:draft-thumb', onDraftThumb);
+    endSort();
     if (draft.step < 5) saveNow();
   };
 }

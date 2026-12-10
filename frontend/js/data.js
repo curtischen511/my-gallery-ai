@@ -222,6 +222,8 @@ export async function clearLocal() {
 
 const cmp = (a, b) => { a = String(a || ''); b = String(b || ''); return a < b ? -1 : a > b ? 1 : 0; };
 export const get = id => items.get(id) || null;
+/** 組合主檔（本機；同步後才有最新的封面） */
+export const groupOf = id => groups.get(id) || null;
 const allRows = () => [...items.values()];
 
 const SORTS = {
@@ -315,6 +317,16 @@ export function facets() {
     tags: count(rows.flatMap(r => String(r.Tags || '').split(','))),
     eventYears: count(rows.map(r => String(r.Event_Date || '').slice(0, 4))),
   };
+}
+
+/** 某分類各標籤的使用次數（上傳表單「常用標籤」用；V2.0-B5） */
+export function tagCounts(category) {
+  const n = {};
+  allRows().forEach(r => {
+    if (category && r.Category !== category) return;
+    String(r.Tags || '').split(/[,，\s]+/).forEach(t => { t = t.trim(); if (t) n[t] = (n[t] || 0) + 1; });
+  });
+  return n;
 }
 
 /** 某組合的全部圖片（對應後端 groupItems_） */

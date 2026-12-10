@@ -73,15 +73,16 @@ export async function exifDate(file) {
 
 /** 圖片 → 縮圖 Blob（不改動原檔），回傳 { blob, width, height } */
 export async function makeImageThumb(file, max = CONFIG.THUMB_MAX, quality = CONFIG.THUMB_QUALITY) {
-  let bmp;
+  let bmp, tmpUrl = null;
   try {
     bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
   } catch {
+    tmpUrl = URL.createObjectURL(file);
     bmp = await new Promise((resolve, reject) => {
       const img = new Image();
       img.onload = () => resolve(img);
-      img.onerror = () => reject(new Error('無法讀取圖片'));
-      img.src = URL.createObjectURL(file);
+      img.onerror = () => { URL.revokeObjectURL(tmpUrl); reject(new Error('無法讀取圖片')); };
+      img.src = tmpUrl;
     });
   }
   const w = bmp.width, h = bmp.height;
@@ -93,6 +94,9 @@ export async function makeImageThumb(file, max = CONFIG.THUMB_MAX, quality = CON
   ctx.fillStyle = '#fff';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  // 釋放解碼後的原圖記憶體（V2.0-B5：每張草稿照片都會產生小縮圖；C 完成審查 #7）
+  if (typeof bmp.close === 'function') bmp.close();
+  if (tmpUrl) URL.revokeObjectURL(tmpUrl);
   const blob = await canvasBlob(canvas, quality);
   return { blob, width: w, height: h };
 }
@@ -132,6 +136,10 @@ let batchTimer = null;
 /** 已在記憶體的縮圖網址（同步取得，切頁時可立即顯示，不必等待） */
 export const thumbUrlSync = itemId => urlCache.get(itemId) || null;
 
+/**
+ * 縮圖網址。回傳 objectURL；雲端沒有縮圖時回傳 null；
+ * 網路失敗（逾時、斷線）時回傳 false（V2.0-B5：呼叫端可稍後重試，不要當成「沒有縮圖」）。
+ */
 export function thumbUrl(itemId) {
   if (urlCache.has(itemId)) return Promise.resolve(urlCache.get(itemId));
   return new Promise(resolve => {
@@ -172,7 +180,7 @@ async function fetchThumbs(part) {
         settle(id, URL.createObjectURL(blob));
       }
     } catch {
-      part.forEach(id => settle(id, null, true));
+      part.forEach(id => settle(id, false, true));
     }
   }
 }

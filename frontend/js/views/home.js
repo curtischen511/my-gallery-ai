@@ -83,9 +83,19 @@ async function showDraft(box) {
     } } }, '捨棄')));
 }
 
+/** 依時段的問候語（V2.0-B5 介面人性化） */
+function greeting(d) {
+  const hr = new Date().getHours();
+  const hi = hr < 5 ? '夜深了 🌙' : hr < 11 ? '早安 ☀️' : hr < 14 ? '午安 🍱' : hr < 18 ? '午後愉快 ☕' : hr < 22 ? '晚上好 🌆' : '晚安 🌙';
+  const sub = !d.total ? '還沒有收藏，按上方「拍照收藏」放進第一張吧！'
+    : hr >= 11 && hr < 14 || hr >= 17 && hr < 21 ? '吃到好吃的？拍下來收藏吧。' : '今天想收藏什麼呢？';
+  return h('div.greeting', h('b', hi), h('span', sub));
+}
+
 function content(d) {
   const open = list => item => { store.lastList = list; openViewer(item.ID); };
   return h('div',
+    greeting(d),
     h('div.hero-stats',
       h('div.stat', h('b', d.total), h('span', '收藏總數')),
       h('div.stat', h('b', d.favoriteCount), h('span', '我的最愛')),

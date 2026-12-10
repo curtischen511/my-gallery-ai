@@ -32,6 +32,62 @@ function usedCities() {
   try { data.restaurants({}).restaurants.forEach(r => { if (r.city) n[r.city] = (n[r.city] || 0) + r.count; }); } catch { /* 資料庫還沒準備好 */ }
   return Object.keys(n).sort((a, b) => n[b] - n[a]);
 }
+/* ---------- 標籤：最近用過＋這個分類常用的，一點帶入（V2.0-B5） ---------- */
+const RECENT_TAGS = 'mg_recent_tags_';
+const splitTags = v => String(v || '').split(/[,，\s]+/).map(t => t.trim()).filter(Boolean);
+
+/** 上傳送出時呼叫：記住這個分類最近用過的標籤（最多 12 個，新的在前） */
+export function rememberTags(tags, category) {
+  const list = splitTags(tags);
+  if (!list.length || !category) return;
+  const merged = [...new Set([...list, ...recentTags(category)])].slice(0, 12);
+  try { localStorage.setItem(RECENT_TAGS + category, JSON.stringify(merged)); } catch { /* 空間不足時略過 */ }
+}
+function recentTags(category) {
+  try {
+    const v = JSON.parse(localStorage.getItem(RECENT_TAGS + category));
+    return Array.isArray(v) ? v.filter(t => typeof t === 'string') : [];
+  } catch { return []; }
+}
+
+/**
+ * 標籤快速點選：點一下加入輸入框、再點一下移除。onChange(新值) 讓呼叫端更新資料。
+ * 清單：最近用過的在前，再補這個分類最常用的，共最多 10 個。資料庫還沒載入時只顯示最近用過的，載入後自動補上。
+ */
+export function tagPicker(input, category, onChange) {
+  const wrap = h('div.tag-quick');
+  let list = [], label = '';
+  // 清單只在建立時與資料庫載入後計算一次；打字時只更新勾選狀態，不再掃過全部收藏（C 完成審查 #8）
+  const build = () => {
+    let popular = [];
+    try {
+      const n = data.tagCounts(category);
+      popular = Object.keys(n).sort((a, b) => n[b] - n[a]);
+    } catch { /* 資料庫還沒準備好 */ }
+    const recent = recentTags(category);
+    list = uniq([...recent, ...popular]).slice(0, 10);
+    label = recent.length && popular.some(t => !recent.includes(t)) ? '最近用過／常用：' : recent.length ? '最近用過：' : '常用：';
+  };
+  const paint = () => {
+    const cur = new Set(splitTags(input.value));
+    fill(wrap, list.length ? h('span.tag-quick-label', label) : null,
+      list.map(t => h('button.chip.sm', {
+        type: 'button', className: 'chip sm' + (cur.has(t) ? ' on' : ''), 'aria-pressed': cur.has(t),
+        on: { click: () => {
+          const now = splitTags(input.value);
+          const next = now.includes(t) ? now.filter(x => x !== t) : [...now, t];
+          input.value = next.join(', ');
+          onChange?.(input.value);
+          paint();
+        } },
+      }, (cur.has(t) ? '✓ ' : '＋ ') + t)));
+  };
+  input.addEventListener('input', paint);
+  build(); paint();
+  data.ready().then(() => { if (wrap.isConnected) { build(); paint(); } }).catch(() => {});
+  return wrap;
+}
+
 /** replaceChildren，但略過 null／false（條件式顯示用） */
 export const fill = (el, ...c) => el.replaceChildren(...c.flat(Infinity).filter(x => x != null && x !== false));
 const uniq = a => [...new Set(a.filter(Boolean))];

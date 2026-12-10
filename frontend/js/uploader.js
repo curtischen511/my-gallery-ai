@@ -3,6 +3,7 @@ import { CONFIG, mimeOf } from './config.js';
 import { api, isRetryable, sleep } from './api.js';
 import { idb } from './idb.js';
 import { sha256, blobToBase64, exifDate, makeImageThumb, makePdfThumb, primeThumb } from './media.js';
+import { groupOf, ready as dataReady, sync as dataSync } from './data.js';
 
 const listeners = new Set();
 let running = false;
@@ -145,7 +146,10 @@ export async function enqueue(files, category, meta = {}, opts = {}) {
       meta: { ...meta }, ai: !!opts.ai, state: 'preparing', progress: 0, error: '', createdAt: Date.now() + results.length,
       batchId: opts.batchId || '', draftId: opts.draftId || '',
     };
-    if (group) { it.group = group; it.groupOrder = opts.groupOrder || ++order; it.groupSize = groupSize; }
+    if (group) {
+      it.group = group; it.groupOrder = opts.groupOrder || ++order; it.groupSize = groupSize;
+      if (opts.groupCover) it.groupCover = true; // V2.0-B5：使用者指定的組合封面
+    }
     try {
       if (file.size > CONFIG.MAX_FILE_SIZE) {
         it.state = 'error'; it.error = '檔案超過 200MB'; it.rejected = true;
@@ -310,6 +314,7 @@ async function uploadOne(it) {
     delete it.file; it.hasData = false;
     await save(it);
     window.dispatchEvent(new CustomEvent('mg:uploaded', { detail: fin.item }));
+    await setCoverAfter(it); // 自己處理錯誤：封面設定失敗不影響這張照片的「完成」狀態（C 審查 #2）
     await runAiAfter(it);
   } catch (e) {
     if (isLostError(e)) { markLost(it); return save(it); }
@@ -332,7 +337,53 @@ async function uploadOne(it) {
   }
 }
 
-/** AI：單張直接分析；同一組等全部傳完，只分析第一張，再把結果帶入同組其他張 */
+/* ---------- 組合封面（V2.0-B5） ----------
+ * 封面那張上傳並登記完成後立即設定（不等整組、與 AI 無關；C 審查 #1）。
+ * 封面是第 1 張時不需設定（圖庫預設就顯示順序第一張）。
+ * 失敗時記 coverPending，於網路恢復、App 重新開啟、使用者按「重試設定封面」時再試；自動重試最多 3 次。
+ * 重試前若雲端已經有封面（例如使用者在檢視器手動改過），放棄重試，不覆蓋（C 審查 #10）。 */
+const COVER_TRIES = 3;
+async function setCoverAfter(it, { manual = false } = {}) {
+  if (!it.group || !it.groupCover || it.coverSet || !it.item || it.state !== 'done') return;
+  if (it.groupOrder === 1) { it.coverSet = true; it.coverPending = false; return save(it).catch(() => {}); }
+  if (!manual && (it.coverTries || 0) >= COVER_TRIES) return;
+  if (it.coverTries) {
+    const cur = groupOf(it.group.id)?.Cover_Item_ID;
+    if (cur && cur !== it.item.ID) { it.coverPending = false; it.coverSkipped = true; return save(it).catch(() => {}); }
+  }
+  it.coverTries = (it.coverTries || 0) + 1;
+  try {
+    await api('group.setCover', { id: it.group.id, itemId: it.item.ID }, { retries: 1, timeout: 30000 });
+    it.coverSet = true; it.coverPending = false; it.coverError = '';
+    window.dispatchEvent(new CustomEvent('mg:uploaded', { detail: it.item }));
+  } catch (e) {
+    it.coverPending = true;
+    // 白話說明（不直接顯示技術訊息）
+    it.coverError = isRetryable(e) || !navigator.onLine ? '網路不穩定' : '伺服器暫時無法處理';
+  }
+  await save(it).catch(() => {});
+}
+
+/** 重試尚未設定成功的組合封面（網路恢復、App 啟動時自動呼叫；manual = 使用者按「重試」） */
+// 同一時間只跑一次（網路恢復、App 啟動、手動按鈕可能同時觸發；C 完成審查 #4）
+let coverRun = null;
+export function retryCovers({ manual = false, uploadId } = {}) {
+  if (coverRun) return coverRun.then(() => (manual ? retryCovers({ manual, uploadId }) : undefined));
+  coverRun = (async () => {
+    // 先等本機資料庫載入：重試前要看雲端是否已有使用者手動選的封面（C 完成審查 #3）
+    const pending = items.filter(x => x.coverPending && (!uploadId || x.uploadId === uploadId));
+    if (!pending.length) return;
+    await dataReady().catch(() => {});
+    await dataSync().catch(() => {}); // 取得最新的組合封面（可能已在別台裝置或檢視器改過）
+    for (const it of pending) {
+      if (!navigator.onLine) return;
+      await setCoverAfter(it, { manual });
+    }
+  })().finally(() => { coverRun = null; emit(); });
+  return coverRun;
+}
+
+/** AI：單張直接分析；同一組等全部傳完，只分析封面那張（沒指定則第一張），再把結果帶入同組其他張 */
 /**
  * 逐張送出時，有照片沒能加入（放回草稿或找不到）：把這一組的張數改成實際加入的張數，
  * 否則「整組完成才 AI」會永遠等不到缺少的成員（V2.0-B4.1，C 複審 N2）
@@ -360,10 +411,11 @@ async function runAiAfter(it) {
   if (members.length < (it.groupSize || 0) || members.some(x => x.state !== 'done' && x.state !== 'duplicate' && x.state !== 'error')) return;
   const done = members.filter(x => x.state === 'done' && x.item).sort((a, b) => a.groupOrder - b.groupOrder);
   if (!done.length || done.some(x => x.aiState)) return;
+  const target = done.find(x => x.groupCover) || done[0]; // V2.0-B5：使用者決定 AI 分析組合封面
   for (const m of done) { m.aiState = 'running'; await save(m); }
   try {
-    const r = await api('ai.analyze', { id: done[0].item.ID, autoApply: true, propagate: true }, { retries: 0 });
-    for (const m of done) { m.aiState = 'done'; if (m === done[0]) m.item = r.item; await save(m); }
+    const r = await api('ai.analyze', { id: target.item.ID, autoApply: true, propagate: true }, { retries: 0 });
+    for (const m of done) { m.aiState = 'done'; if (m === target) m.item = r.item; await save(m); }
     window.dispatchEvent(new CustomEvent('mg:uploaded', { detail: r.item }));
   } catch (e) {
     for (const m of done) { m.aiState = 'failed'; m.aiError = e.message; await save(m); }
@@ -375,4 +427,4 @@ function scheduleRetry() {
   clearTimeout(retryTimer);
   retryTimer = setTimeout(processQueue, 15000);
 }
-window.addEventListener('online', () => processQueue());
+window.addEventListener('online', () => { processQueue(); retryCovers(); });

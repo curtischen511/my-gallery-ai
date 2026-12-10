@@ -8,6 +8,14 @@ import { renderSettings } from './views/settings.js';
 import { renderRestaurants } from './views/restaurants.js';
 import { showViewer, closeViewerUI } from './views/viewer.js';
 import * as data from './data.js';
+import { clearCached } from './api.js';
+import { APP_VERSION } from './config.js';
+
+// 換版本後第一次開啟：清除舊版留下的回應快取（mg_c_*），避免 v1.x 的格式殘留（建置指令第 8 步）。
+// 只清快取；登入、上傳佇列、草稿、本機資料庫都不動
+try {
+  if (localStorage.getItem('mg_app_ver') !== APP_VERSION) { clearCached(); localStorage.setItem('mg_app_ver', APP_VERSION); }
+} catch { /* 無法使用 localStorage 時略過 */ }
 
 const view = document.getElementById('view');
 const titleEl = document.getElementById('pageTitle');
